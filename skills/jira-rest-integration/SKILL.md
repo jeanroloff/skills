@@ -1,11 +1,11 @@
 ---
 name: jira-rest-integration
-description: Integração com Jira Cloud usando exclusivamente Jira REST API v3. Use quando precisar buscar, analisar, comentar, criar, editar, vincular ou transicionar issues do Jira, pesquisar por JQL, extrair requisitos de tickets, ou atualizar tickets a partir do fluxo de desenvolvimento. A skill carrega credenciais somente do arquivo .jira-integration na raiz do projeto e exige confirmação do usuário antes de qualquer operação de escrita.
+description: Integração com Jira Cloud usando REST API v3 e Jira Software Agile REST API v1 para operações de board. Use quando precisar consultar ou alterar issues, pesquisar por JQL, ou mover issues entre backlog e board. A skill carrega credenciais somente do arquivo .jira-integration na raiz do projeto e exige confirmação do usuário antes de qualquer operação de escrita.
 ---
 
 # Jira REST Integration
 
-Use esta skill para trabalhar com Jira Cloud usando apenas REST API v3. Não use conectores externos, servidores auxiliares ou credenciais do ambiente. A fonte de configuração obrigatória é o arquivo `.jira-integration` na raiz do projeto atual.
+Use esta skill para trabalhar com Jira Cloud pela REST API. Use `/rest/api/3` para operações core do Jira. Também é permitido usar Jira Software Agile REST API v1 (`/rest/agile/1.0`) para operações que não estejam disponíveis na API core, como mover issues do Backlog para um board. Não use conectores externos, servidores auxiliares ou credenciais do ambiente. A fonte de configuração obrigatória é o arquivo `.jira-integration` na raiz do projeto atual.
 
 Antes de executar qualquer operação, leia e carregue o helper reutilizável:
 
@@ -35,7 +35,7 @@ Regras:
 - Remover barra final de `JIRA_URL` antes de montar URLs.
 - Não imprimir `JIRA_API_TOKEN`.
 - Verificar se `.jira-integration` está coberto por `.gitignore`; se não estiver, avisar o usuário antes de prosseguir.
-- Tratar esta skill como Jira Cloud apenas; usar endpoints `/rest/api/3`.
+- Tratar esta skill como Jira Cloud. Usar endpoints `/rest/api/3` para operações core e `/rest/agile/1.0` para operações específicas do Jira Software, como gerenciamento de membership no board.
 
 Padrão shell recomendado:
 
@@ -52,9 +52,10 @@ jira_init
 4. Para metadados repetitivos, preferir valores conhecidos em `.jira-memories`: project key, tag/label do projeto, issue types, campos customizados, status e transitions.
 5. Para escrita, explicar a operação, issue alvo e payload resumido; pedir confirmação explícita do usuário antes de executar.
 6. Para transicionar uma issue, usar o ID salvo em `.jira-memories` quando houver correspondência por projeto, tipo da issue, status atual e nome da transition. Se não houver memória ou se a API rejeitar o ID, buscar transitions disponíveis, usar o ID correto e sugerir atualizar `.jira-memories`.
-7. Preferir respostas resumidas, com chave da issue, título, status, links e próximos passos.
+7. Ao criar issues, aplicar o destino padrão de board registrado em `.jira-memories`: depois da criação pela API core, adicioná-las pela Agile REST API e verificar o resultado, salvo se o usuário pedir Backlog ou outro board. Não assumir que status ou rank, isoladamente, removem uma issue do Backlog.
+8. Preferir respostas resumidas, com chave da issue, título, status, links e próximos passos.
 
-Operações de escrita incluem criar issue, editar campos, comentar, vincular issues e transicionar status.
+Operações de escrita incluem criar issue, editar campos, comentar, vincular issues, transicionar status e adicionar/mover issues para um board.
 
 ## Otimização Do Uso Diário
 
@@ -129,6 +130,20 @@ Vincular issues, após confirmação:
 ```bash
 jira_link_issues PROJ-123 PROJ-456 Relates
 ```
+
+Adicionar issues existentes ao board, após confirmação. Use o `jira_curl` já autenticado pelo helper e monte a URL Agile diretamente com `JIRA_URL`; `jira_api_url` sempre aponta para `/rest/api/3`. Leia `.jira-memories` para identificar o board e respeite o limite de 50 issues por chamada:
+
+```bash
+board_id=837
+jira_curl -X POST \
+  -H "Accept: application/json" \
+  -H "Content-Type: application/json" \
+  --data '{"issues":["RGO-123"]}' \
+  -w '\nHTTP %{http_code}\n' \
+  "${JIRA_URL}/rest/agile/1.0/board/${board_id}/issue"
+```
+
+A resposta HTTP `204` indica sucesso. Esta operação adiciona/move issues do Backlog para o board; ela não deve ser substituída apenas por uma edição de status ou do campo de rank.
 
 ## Análise Enxuta De Ticket
 
