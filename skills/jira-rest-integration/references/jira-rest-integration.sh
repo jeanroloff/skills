@@ -80,8 +80,11 @@ jira_require_init() {
 jira_curl() {
   jira_require_init || return 1
 
-  printf 'user = "%s:%s"\n' "$JIRA_EMAIL" "$JIRA_API_TOKEN" |
-    curl -sS -K - "$@"
+  # Credentials go through fd 3: they stay out of the process arguments and
+  # stdin stays free for request bodies sent with --data @-.
+  curl -sS -K /dev/fd/3 "$@" 3<<JIRA_CURL_CONFIG
+user = "$JIRA_EMAIL:$JIRA_API_TOKEN"
+JIRA_CURL_CONFIG
 }
 
 jira_api_url() {
