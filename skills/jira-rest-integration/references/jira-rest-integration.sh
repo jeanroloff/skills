@@ -15,10 +15,14 @@
 
 unset _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
 
-# Raiz do checkout atual, ou o diretório atual fora do Git. GIT_DIR e
-# GIT_WORK_TREE herdados são ignorados: eles podem apontar para outro checkout.
+# GIT_DIR e GIT_WORK_TREE herdados são ignorados: podem apontar para outro checkout.
+_jira_git() {
+  env -u GIT_DIR -u GIT_WORK_TREE git "$@"
+}
+
+# Raiz do checkout atual, ou o diretório atual fora do Git.
 jira_project_root() {
-  env -u GIT_DIR -u GIT_WORK_TREE git rev-parse --show-toplevel 2>/dev/null || pwd
+  _jira_git rev-parse --show-toplevel 2>/dev/null || pwd
 }
 
 jira_config_path() {
@@ -82,23 +86,53 @@ jira_config_value() {
   _jira_config_scan "${2:-$(jira_config_path)}" "${1:?informe a chave}"
 }
 
-jira_gitignore_covers_config() {
+# Situação de .jira-integration na raiz atual: missing, tracked, ignored ou
+# not-ignored. Rastreado vem antes de ignorado porque .gitignore não tem efeito
+# sobre arquivos que o Git já acompanha.
+_jira_config_git_state() {
   local _jira_root
-  _jira_root="$(jira_project_root)"
-  local _jira_config_path="$_jira_root/.jira-integration"
+  _jira_root="$(jira_project_root)" || return 1
 
-  if git -C "$_jira_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git -C "$_jira_root" check-ignore -q "$_jira_config_path"
-    return $?
+  if [ ! -f "$_jira_root/.jira-integration" ]; then
+    printf 'missing\n'
+  elif _jira_git -C "$_jira_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if _jira_git -C "$_jira_root" ls-files --error-unmatch -- .jira-integration >/dev/null 2>&1; then
+      printf 'tracked\n'
+    elif _jira_git -C "$_jira_root" check-ignore -q -- .jira-integration 2>/dev/null; then
+      printf 'ignored\n'
+    else
+      printf 'not-ignored\n'
+    fi
+  elif [ -f "$_jira_root/.gitignore" ] &&
+    grep -Eq '^/?\.jira-integration[[:space:]]*$|^\*$|^\.\*$' "$_jira_root/.gitignore"; then
+    printf 'ignored\n'
+  else
+    printf 'not-ignored\n'
   fi
-
-  [ -f "$_jira_root/.gitignore" ] && grep -Eq '(^|/)\.jira-integration$|^\*$|^\.\*$' "$_jira_root/.gitignore"
 }
 
+jira_gitignore_covers_config() {
+  [ "$(_jira_config_git_state)" = ignored ]
+}
+
+# Só orienta. Nunca altera o .gitignore, o índice do Git ou o arquivo privado.
 jira_warn_if_config_not_ignored() {
-  if ! jira_gitignore_covers_config; then
-    printf '%s\n' "Aviso: .jira-integration nao parece estar coberto por .gitignore." >&2
-  fi
+  case "$(_jira_config_git_state)" in
+    ignored) ;;
+    missing)
+      printf '%s\n' "Aviso: não há .jira-integration na raiz do projeto." >&2
+      ;;
+    tracked)
+      printf '%s\n' \
+        "Aviso: .jira-integration está rastreado pelo Git, e incluí-lo no .gitignore não resolve." \
+        "Remova-o do índice com 'git rm --cached .jira-integration', adicione-o ao .gitignore e," \
+        "se ele já entrou em algum commit, revogue o token e gere outro." >&2
+      ;;
+    *)
+      printf '%s\n' \
+        "Aviso: .jira-integration não está coberto por .gitignore. Adicione-o antes do próximo commit." >&2
+      ;;
+  esac
 }
 
 _jira_context_clear() {
