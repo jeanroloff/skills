@@ -25,6 +25,8 @@
 #            de 0 em que stdout traz dados
 #   15       escrita aceita pelo Jira, mas a releitura falhou ou mostrou outro valor.
 #            Não repetir sem antes conferir no Jira
+#   16       o estado lido do Jira impede a operação como foi pedida ou exige uma
+#            escolha, como um destino ambíguo. Essa escrita não foi enviada
 #   30       HTTP 3xx (a camada JSON não segue redirecionamentos)
 #   40 a 99  HTTP 4xx: status = código + 360 (404 vira 44, 429 vira 69)
 #   100 a 125  HTTP 5xx: status = código + 400 (503 vira 103)
@@ -689,6 +691,36 @@ _jira_required() {
   _jira_local_error "Informe $1."
 }
 
+# _jira_blocked MENSAGEM
+# O pedido é válido, mas o estado atual do Jira não permite cumpri-lo sem uma decisão.
+_jira_blocked() {
+  printf '%s\n' "$1" >&2
+  return 16
+}
+
+# _jira_same_site URL
+# Verdadeiro se URL é o site da credencial atual, sem diferenciar maiúsculas no host nem
+# barra final. Serve para conferir valores guardados em memória.
+_jira_same_site() {
+  local IFS=$' \t\n'
+  local _jira_origin _jira_site _jira_path=''
+  _jira_origin="$(_jira_url_origin "$JIRA_URL")" || return 1
+  for _jira_site in "$1" "$JIRA_URL"; do
+    [ "$(_jira_url_origin "$_jira_site")" = "$_jira_origin" ] || return 1
+    while [ "${_jira_site%/}" != "$_jira_site" ]; do
+      _jira_site="${_jira_site%/}"
+    done
+    _jira_site="${_jira_site#*://}"
+    case "$_jira_site" in
+      */*) _jira_path="$_jira_path /${_jira_site#*/}" ;;
+      *) _jira_path="$_jira_path /" ;;
+    esac
+  done
+  # Dois caminhos, sem espaços: precisam ser iguais.
+  _jira_path="${_jira_path# }"
+  [ "${_jira_path%% *}" = "${_jira_path##* }" ]
+}
+
 # Chave (PROJ-123) ou ID numérico. O valor entra no caminho da URL.
 _jira_issue_ref() {
   local IFS=$' \t\n'
@@ -740,13 +772,14 @@ _jira_payload_check() {
   fi
 }
 
-# _jira_payload_file ARQUIVO
+# _jira_payload_file ARQUIVO [edit|transition]
 # Imprime o conteúdo de um payload de edição depois de validá-lo. Aceita - para
 # ler da entrada padrão. O conteúdo é enviado como está, sem ser reescrito, o que
-# preserva documentos ADF com listas, links, menções e blocos de código.
+# preserva documentos ADF com listas, links, menções e blocos de código. Com
+# transition, são os campos que acompanham uma transição, sem escolher qual.
 _jira_payload_file() {
   local IFS=$' \t\n'
-  local _jira_file="$1" _jira_payload _jira_problem
+  local _jira_file="$1" _jira_kind="${2:-edit}" _jira_payload _jira_problem
   if [ "$_jira_file" != - ]; then
     [ -e "$_jira_file" ] || { _jira_local_error "Arquivo de payload não encontrado: $_jira_file."; return 10; }
     [ ! -d "$_jira_file" ] || { _jira_local_error "O payload é um diretório: $_jira_file."; return 10; }
@@ -757,12 +790,14 @@ _jira_payload_file() {
     *[![:space:]]*) ;;
     *) _jira_local_error "O payload está vazio."; return 10 ;;
   esac
-  _jira_problem="$(\jq -rs '
+  _jira_problem="$(\jq -rs --arg kind "$_jira_kind" '
+    {edit: "edição", transition: "transição"}[$kind] as $label |
     if length != 1 or (.[0] | type) != "object" then "O payload deve ser um único objeto JSON."
     else .[0] |
-      (keys - ["fields", "update", "historyMetadata", "properties", "transition"]) as $unknown |
+      (keys - ["fields", "update", "historyMetadata", "properties"] -
+        (if $kind == "edit" then ["transition"] else [] end)) as $unknown |
       if ($unknown | length) > 0 then
-        "Chave incompatível com a edição de issue: \($unknown | join(", ")). Use fields ou update."
+        "Chave incompatível com a \($label) de issue: \($unknown | join(", ")). Use fields ou update."
       elif length == 0 then "O payload não altera nada."
       elif ([.fields, .update] | map(type) - ["object", "null"] | length) > 0 then
         "fields e update devem ser objetos."
@@ -803,6 +838,20 @@ def state:
     status: (.fields.status | status),
     assignee: (.fields.assignee | user),
     updated: .fields.updated};
+# Letras maiúsculas e minúsculas equivalentes, inclusive as acentuadas do português.
+def fold: tostring | gsub("^\\s+|\\s+$"; "") | explode |
+  map(if (. >= 65 and . <= 90) or (. >= 192 and . <= 222 and . != 215) then . + 32 else . end) | implode;
+# Verdadeiro se $ref designa o objeto {id, name} de entrada. Só dígitos são um ID, outro
+# texto é um nome, e em um objeto {id, name} precisa bater tudo o que foi informado.
+def refers($ref): . as $real |
+  if $real == null or $ref == null or $ref == "" then false
+  elif ($ref | type) == "object" then ($ref.id != null or $ref.name != null) and
+    ($ref.id == null or ($ref.id | tostring) == ($real.id | tostring)) and
+    ($ref.name == null or ($ref.name | fold) == ($real.name | fold))
+  elif ($ref | tostring | test("^[0-9]+$")) then ($ref | tostring) == ($real.id | tostring)
+  else ($ref | fold) == ($real.name | fold) end;
+# Texto do Jira em mensagens: uma linha, sem caracteres de controle.
+def shown: tostring | gsub("[[:cntrl:]]+"; " ") | .[:80];
 # Opção de transição. O id é da transição. O status de destino tem o próprio id, em to.
 def option:
   {id: (.id | tostring), name, to: (.to | if . == null then null else status | .id |= tostring end),
@@ -1619,24 +1668,210 @@ jira_transition_options() {
   _jira_select '{transitions: [.transitions[] | option]}' "$_jira_transitions" -c
 }
 
+# jira_transition_issue CHAVE TRANSIÇÃO [CAMPOS]
+# Executa a transição pelo ID dela, sem conferir o resultado. CAMPOS é um objeto JSON já
+# validado, com fields ou update.
 jira_transition_issue() {
   local IFS=$' \t\n'
   local _jira_issue_key="${1:-}"
   local _jira_transition_id="${2:-}"
+  local _jira_fields="${3:-}"
   local _jira_url _jira_payload
   _jira_issue_ref "$_jira_issue_key" || return 10
-  case "$_jira_transition_id" in
-    '' | *[!0-9]*)
-      _jira_local_error "Informe o ID numérico da transição, não o nome."
-      return 10
-      ;;
-  esac
+  _jira_transition_ref "$_jira_transition_id" || return 10
   jira_require_init || return 10
   _jira_url="$(jira_api_url "issue/$_jira_issue_key/transitions")" || return 10
-  _jira_payload="$(\jq -n --arg id "$_jira_transition_id" '{transition: {id: $id}}')" || _jira_payload=''
+  [ -n "$_jira_fields" ] || _jira_fields='{}'
+  _jira_payload="$(\jq -n --arg id "$_jira_transition_id" --argjson fields "$_jira_fields" \
+    '$fields + {transition: {id: $id}}')" || _jira_payload=''
   _jira_payload_check "$_jira_payload" '.transition.id | type == "string"' || return 10
 
   _jira_request write empty POST "$_jira_url" "$_jira_payload"
+}
+
+_jira_transition_ref() {
+  local IFS=$' \t\n'
+  case "$1" in
+    '' | *[!0-9]*) _jira_local_error "Informe o ID numérico da transição, não o nome." ;;
+  esac
+}
+
+# _jira_known_check JSON
+# Formato de uma transição guardada em memória. O conteúdo só é comparado depois.
+_jira_known_check() {
+  \jq -es 'length == 1 and (.[0] | type == "object" and
+    (.id | type == "string" or type == "number") and (.id | tostring | test("^[0-9]+$")))' <<<"$1" >/dev/null 2>&1 ||
+    _jira_local_error "A transição conhecida deve ser um objeto JSON com id numérico, site, project, type, from e to."
+}
+
+# _jira_known_fits JSON ESTADO DESTINO
+# Imprime o ID guardado se site, projeto, tipo, status de origem e de destino forem os da
+# operação atual. Caso contrário, não imprime nada: a lista do Jira será consultada.
+_jira_known_fits() {
+  local _jira_site _jira_id=''
+  _jira_site="$(_jira_select '.site // "" | strings' "$1" -r)" || return $?
+  if _jira_same_site "$_jira_site"; then
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_id="$(_jira_select '.[0] as $known | .[1] as $state |
+      if ($state | (.project | {id, name: .key} | refers($known.project)) and (.type | refers($known.type)) and
+          (.status | refers($known.from))) and
+        (if ($known.to | type) == "object" then $known.to | refers($target)
+         else $known.to != null and ($known.to | fold) == ($target | fold) end)
+      then $known.id else empty end' "$1 $2" -rs --arg target "$3")" || return $?
+  fi
+  if [ -z "$_jira_id" ]; then
+    printf '%s\n' "A transição guardada é de outro contexto e foi ignorada. Consultando o Jira." >&2
+  else
+    printf '%s\n' "$_jira_id"
+  fi
+}
+
+# _jira_transition_pick ESTADO OPÇÕES DESTINO ESCOLHIDA CAMPOS
+# Escolhe, entre as OPÇÕES com campos, a única transição que leva ao DESTINO, ou confere a
+# ESCOLHIDA. Não desempata por conta própria. Campo obrigatório que não veio em CAMPOS só
+# impede a transição se também estiver vazio na issue. Imprime {id, name, to}.
+_jira_transition_pick() {
+  local _jira_pick _jira_problem _jira_missing _jira_issue
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_pick="$(_jira_select '.[0].transitions as $all | .[1] as $body |
+    def line: map("\(.id) (\(.name | shown) → \(.to.name | shown), status \(.to.id))") | join("; ");
+    [$all[] | select(.to | refers($target))] as $fit |
+    (if $chosen == "" then $fit else [$all[] | select(.id == $chosen)] end) as $found |
+    if $chosen != "" and $found == [] then {problem: "A transição \($chosen) não está disponível agora."}
+    elif $chosen != "" and ($found[0].to | refers($target) | not) then
+      {problem: "A transição \($chosen) leva a \($found[0].to.name | shown), não ao destino pedido."}
+    elif $found == [] then
+      {problem: ("Nenhuma transição disponível leva ao destino pedido." +
+        if $all == [] then " A lista veio vazia: pode faltar permissão." else " Disponíveis: \($all | line)." end)}
+    elif ($found | length) > 1 then
+      {problem: "Mais de uma transição leva ao destino. Escolha uma pelo ID: \($found | line)."}
+    else $found[0] | {picked: {id, name, to: (.to | {id, name})},
+      missing: ([.fields[]? | select(.required and (.hasDefault | not)) | .id] -
+        (($body.fields // {}) + ($body.update // {}) | keys))}
+    end' "$2 $5" -cs --arg target "$3" --arg chosen "$4")" || return $?
+  _jira_problem="$(_jira_select '.problem // ""' "$_jira_pick" -r)" || return $?
+  [ -z "$_jira_problem" ] || { _jira_blocked "$_jira_problem"; return $?; }
+
+  _jira_missing="$(_jira_select '.missing | join(",")' "$_jira_pick" -r)" || return $?
+  if [ -n "$_jira_missing" ]; then
+    _jira_issue="$(jira_issue_state "$(_jira_select .key "$1" -r)" "$_jira_missing")" || return $?
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_missing="$(_jira_select '(.[0].fields // {}) as $now | .[1].picked.id as $id | .[1].missing as $missing |
+      [.[2].transitions[] | select(.id == $id) | .fields[] | select(.id as $field | $missing | index($field)) |
+        select($now[.id] | . == null or . == "" or . == [] or . == {}) |
+        "\(.id) (\(.name | shown))" +
+          if .allowed then ", aceita \([.allowed[:10][] | .name? // .id? // . | shown] | join(" / "))" else "" end] |
+      join("; ")' "$_jira_issue $_jira_pick $2" -rs)" || return $?
+    [ -z "$_jira_missing" ] || { _jira_blocked "A transição exige campos não informados: $_jira_missing."; return $?; }
+  fi
+  _jira_select .picked "$_jira_pick" -c
+}
+
+# _jira_transition_step DESTINO ESCOLHIDA CONHECIDA CAMPOS ESTADO
+# Leva a issue de ESTADO (saída de jira_issue_state) ao status DESTINO e imprime a etapa.
+# O segundo envio só existe para um ID de memória que o Jira recusou com 400 e que a lista
+# atual comprova não estar mais disponível, com a issue ainda no mesmo estado.
+_jira_transition_step() {
+  local _jira_target="$1" _jira_chosen="$2" _jira_known="$3" _jira_fields="$4" _jira_state="$5"
+  local _jira_key _jira_reached _jira_options='' _jira_after _jira_id='' _jira_source=listing _jira_code=0
+  local _jira_picked='' _jira_extra
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  local _jira_is_there='.status | refers($target)'
+  _jira_key="$(_jira_select .key "$_jira_state" -r)" || return $?
+  _jira_reached="$(_jira_select "$_jira_is_there" "$_jira_state" --arg target "$_jira_target")" || return $?
+  if [ "$_jira_reached" != true ] && [ -z "$_jira_chosen" ] && [ -n "$_jira_known" ]; then
+    _jira_id="$(_jira_known_fits "$_jira_known" "$_jira_state" "$_jira_target")" || return $?
+    [ -z "$_jira_id" ] || { _jira_source=memory; _jira_picked="{\"id\":\"$_jira_id\"}"; }
+  fi
+
+  while [ "$_jira_reached" != true ]; do
+    if [ -z "$_jira_id" ]; then
+      [ -n "$_jira_options" ] || _jira_options="$(jira_transition_options "$_jira_key" fields)" || return $?
+      _jira_picked="$(_jira_transition_pick "$_jira_state" "$_jira_options" "$_jira_target" "$_jira_chosen" \
+        "$_jira_fields")" || return $?
+      _jira_id="$(_jira_select .id "$_jira_picked" -r)" || return $?
+    fi
+    _jira_code=0
+    jira_transition_issue "$_jira_key" "$_jira_id" "$_jira_fields" >/dev/null || _jira_code=$?
+    [ "$_jira_source:$_jira_code" = memory:40 ] || break
+
+    # Recusa definitiva. Só há nova tentativa se o motivo comprovado for o ID obsoleto e se
+    # a issue continuar como estava quando a transição foi pedida.
+    _jira_source=refreshed
+    _jira_after="$(jira_issue_state "$_jira_key")" || return 40
+    _jira_reached="$(_jira_select "$_jira_is_there" "$_jira_after" --arg target "$_jira_target")" || return 40
+    [ "$_jira_reached" != true ] || { _jira_state="$_jira_after"; break; }
+    [ "$(_jira_select '[.[] | [.id, .project.id, .type.id, .status.id]] | .[0] == .[1]' \
+      "$_jira_state $_jira_after" -s)" = true ] || {
+      _jira_blocked "A issue $_jira_key mudou desde a primeira leitura. A transição não foi refeita."
+      return $?
+    }
+    _jira_options="$(jira_transition_options "$_jira_key" fields)" || return 40
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    [ "$(_jira_select 'any(.transitions[]; .id == $id)' "$_jira_options" --arg id "$_jira_id")" = false ] || {
+      printf '%s\n' "A transição $_jira_id continua disponível: a recusa tem outro motivo, e ela não foi refeita." >&2
+      return 40
+    }
+    printf '%s\n' "O ID de transição $_jira_id está obsoleto. Escolhendo pelo destino." >&2
+    _jira_id=''
+  done
+
+  if [ "$_jira_reached" = true ]; then
+    _jira_extra="$(_jira_select '{key, to: (.status | {id, name})}' "$_jira_state" -c)" || _jira_extra=''
+    _jira_step transition skipped 0 "$_jira_extra"
+    return 0
+  fi
+  [ "$_jira_code" -eq 0 ] || _jira_exit_is_uncertain "$_jira_code" || return "$_jira_code"
+  _jira_after="$(jira_issue_state "$_jira_key")" &&
+    _jira_reached="$(_jira_select "$_jira_is_there" "$_jira_after" --arg target "$_jira_target")"
+  if [ "$_jira_reached" = true ]; then
+    [ "$_jira_code" -eq 0 ] || printf '%s\n' "A releitura confirmou o destino de $_jira_key." >&2
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_extra="$(_jira_select '{key: .[1].key, from: (.[0].status | {id, name}), to: (.[1].status | {id, name}),
+      transition: (.[2] | {id, name} | with_entries(select(.value != null))), source: $source}' \
+      "$_jira_state $_jira_after $_jira_picked" -cs --arg source "$_jira_source")" || _jira_extra=''
+    _jira_step transition 'done' 0 "$_jira_extra"
+    return 0
+  fi
+  [ "$_jira_code" -ne 0 ] || _jira_code=15
+  printf '%s\n' "A releitura não confirmou o destino de $_jira_key. Confira no Jira antes de repetir." >&2
+  return "$_jira_code"
+}
+
+# jira_transition_to CHAVE DESTINO [--transition ID] [--known JSON] [--fields ARQUIVO]
+# Leva a issue ao status DESTINO, informado pelo nome ou pelo ID numérico do status, e
+# confere por releitura. Se ela já estiver lá, não envia nada.
+#   --transition  desempata quando várias transições levam ao destino
+#   --known       transição guardada em memória: {"site", "project", "type", "from", "to",
+#                 "id"}. type, from e to aceitam nome, ID ou {id, name}. Só é usada, sem
+#                 consultar a lista, se todo o contexto for o atual
+#   --fields      arquivo com fields ou update da tela da transição (- para stdin)
+# A saída é uma etapa (ver _jira_step) com state done ou skipped, key, from, to, transition
+# e source: listing, memory, ou refreshed se o ID guardado estava obsoleto.
+# Destino ambíguo, indisponível ou com campos obrigatórios faltando devolve 16.
+jira_transition_to() {
+  local IFS=$' \t\n'
+  local _jira_key="${1:-}" _jira_target="${2:-}"
+  local _jira_chosen='' _jira_known='' _jira_fields='{}' _jira_state
+  _jira_issue_ref "$_jira_key" || return 10
+  case "$_jira_target" in
+    --*) _jira_target='' ;;
+  esac
+  _jira_required "o status de destino" "$_jira_target" || return 10
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || { _jira_local_error "Opção desconhecida ou sem valor: $1."; return 10; }
+    case "$1" in
+      --transition) _jira_transition_ref "$2" || return 10; _jira_chosen="$2" ;;
+      --known) [ -z "$2" ] || _jira_known_check "$2" || return 10; _jira_known="$2" ;;
+      --fields) _jira_fields="$(_jira_payload_file "$2" transition)" || return 10 ;;
+      *) _jira_local_error "Opção desconhecida: $1."; return 10 ;;
+    esac
+    shift 2
+  done
+  jira_require_init || return 10
+  _jira_state="$(jira_issue_state "$_jira_key")" || return $?
+  _jira_transition_step "$_jira_target" "$_jira_chosen" "$_jira_known" "$_jira_fields" "$_jira_state"
 }
 
 jira_create_issue() {

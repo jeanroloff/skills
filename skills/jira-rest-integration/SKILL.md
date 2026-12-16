@@ -57,7 +57,7 @@ jira_init
 3. Para leitura de issue, executar diretamente a chamada REST necessária.
 4. Para metadados repetitivos, preferir valores conhecidos em `.jira-memories`: project key, tag/label do projeto, issue types, campos customizados, status e transitions.
 5. Para escrita, explicar a operação, issue alvo e payload resumido; pedir confirmação explícita do usuário antes de executar.
-6. Para transicionar uma issue, usar o ID salvo em `.jira-memories` quando houver correspondência por projeto, tipo da issue, status atual e nome da transition. Se não houver memória ou se a API rejeitar o ID, buscar transitions disponíveis, usar o ID correto e sugerir atualizar `.jira-memories`.
+6. Para transicionar uma issue, usar `jira_transition_to` com o status de destino. Passar em `--known` o ID salvo em `.jira-memories` quando houver correspondência por site, projeto, tipo da issue, status atual e destino. Se o ID guardado estiver obsoleto, sugerir atualizar `.jira-memories`.
 7. Ao criar issues, aplicar o destino padrão de board registrado em `.jira-memories`: depois da criação pela API core, adicioná-las pela Agile REST API e verificar o resultado, salvo se o usuário pedir Backlog ou outro board. Não assumir que status ou rank, isoladamente, removem uma issue do Backlog.
 8. Preferir respostas resumidas, com chave da issue, título, status, links e próximos passos.
 
@@ -172,7 +172,19 @@ jira_transition_options PROJ-123 fields
 
 `jira_transition_names` dá só ID e nome. `jira_transition_options` inclui o status de destino em `to` e, com `fields`, os campos da tela de cada transição, com `required` e os valores aceitos. O `id` da transição e o `to.id` do status são coisas diferentes: só o primeiro serve para transicionar. Nomes podem se repetir, e mais de uma transição pode levar ao mesmo status. Lista vazia significa que a conta não tem transição disponível no status atual ou não tem permissão para transicionar.
 
-Executar transition, após confirmação:
+Levar a issue a um status, após confirmação, pelo nome ou pelo ID numérico do status de destino:
+
+```bash
+jira_transition_to PROJ-123 "In Progress"
+jira_transition_to PROJ-123 "Done" --fields campos.json
+jira_transition_to PROJ-123 "In Progress" --known '{"site":"https://empresa.atlassian.net","project":"PROJ","type":"Task","from":"To Do","to":"In Progress","id":"21"}'
+```
+
+A função lê o estado, dispensa a escrita se a issue já estiver no destino (`state: "skipped"`), escolhe a transição pelo status a que ela leva e relê a issue antes de devolver `state: "done"`. Ela não desempata: com mais de uma transição para o destino, devolve `16` e lista as opções, e a escolha do usuário vai em `--transition ID`. Campos obrigatórios vazios também devolvem `16`, com os valores aceitos. O arquivo de `--fields` leva `fields` e/ou `update`, sem `transition`.
+
+`--known` recebe uma transição guardada em `.jira-memories`, sempre com o contexto completo. Se tudo corresponder à issue, a lista não é consultada. Se algo divergir, o valor é ignorado. Quando o Jira recusa o ID com `400` e a lista atual mostra que ele não existe mais, a função escolhe de novo pelo destino, uma única vez (`source: "refreshed"`). Nesse caso, propor a atualização da memória com o `transition.id` devolvido. Um ID guardado que passou a levar a outro status só é percebido depois, pela releitura, com código `15`.
+
+Para executar um ID de transição sem conferência:
 
 ```bash
 jira_transition_issue PROJ-123 TRANSITION_ID
@@ -388,6 +400,7 @@ As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuraç
 | `13` | Leitura com corpo inesperado | Não tratar como resultado vazio |
 | `14` | Leitura menor que a pedida, com dados em stdout | Usar os dados como recorte, nunca como conjunto completo |
 | `15` | Escrita aceita, mas a releitura falhou ou mostrou outro valor | Conferir no Jira antes de repetir |
+| `16` | O estado do Jira impede o pedido ou exige uma escolha. Essa escrita não foi enviada | Apresentar as opções de stderr ao usuário |
 | `30` | HTTP 3xx | Conferir `JIRA_URL` |
 | `40` a `99` | HTTP 4xx, status = código + 360 (`404` vira `44`) | Ver a lista abaixo |
 | `100` a `125` | HTTP 5xx, status = código + 400 (`503` vira `103`) | Em escrita, conferir antes de repetir |

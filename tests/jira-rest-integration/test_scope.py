@@ -3,6 +3,8 @@ from harness import Case
 from test_assign import issue as assigned
 from test_transport import ISSUE
 
+OPTION = {'id': '21', 'name': 'Concluir', 'to': {'id': '5', 'name': 'Feito', 'statusCategory': {'key': 'done'}}}
+
 # Imprime variáveis, opções, traps e diretório em formato comparável. As variáveis
 # voláteis do próprio shell e o contexto público do helper ficam de fora.
 SNAPSHOT = r'''
@@ -49,6 +51,7 @@ jira_fields
 jira_myself
 jira_assign DEMO-1 me
 jira_transition_options DEMO-1 fields
+jira_transition_to DEMO-1 Feito
 '''
 
 
@@ -65,7 +68,9 @@ class Scope(Case):
                              (201, {'id': '1', 'key': 'DEMO-3'}), (204, None), (201, None), (200, []),
                              (200, {'accountId': 'conta-1'}),
                              (200, ISSUE), (204, None), (200, assigned('conta-1')),
-                             (200, {'transitions': []})):
+                             (200, {'transitions': []}),
+                             (200, ISSUE), (200, {'transitions': [OPTION]}), (204, None),
+                             (200, {**ISSUE, 'fields': {**ISSUE['fields'], 'status': OPTION['to']}})):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):
