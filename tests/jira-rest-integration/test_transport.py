@@ -41,6 +41,18 @@ class Transport(Case):
         self.assertOk(result)
         self.assertEqual((self.project / 'saida com espaço.bin').read_bytes(), blob)
 
+    def test_documented_agile_call_through_raw_transport(self):
+        # Mesma forma do exemplo de board do SKILL.md, com dados fictícios.
+        self.respond(204)
+        result = self.run_shell(
+            'jira_init && jira_curl -X POST -H "Accept: application/json" -H "Content-Type: application/json" '
+            '--data \'{"issues":["DEMO-1"]}\' -w "\\nHTTP %{http_code}\\n" "${JIRA_URL}/rest/agile/1.0/board/7/issue"')
+        self.assertOk(result)
+        self.assertEqual(result.out, '\nHTTP 204\n')
+        self.assertEqual((self.requests[0].path, self.requests[0].json),
+                         ('/rest/agile/1.0/board/7/issue', {'issues': ['DEMO-1']}))
+        self.assertEqual(self.requests[0].auth, f'{EMAIL}:{TOKEN}')
+
     def test_summary_fields(self):
         self.respond(200, ISSUE)
         result = self.run_shell('jira_init && jira_issue_summary DEMO-1')
