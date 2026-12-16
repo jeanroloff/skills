@@ -162,6 +162,13 @@ class Create(Flow):
             {'id': 7, 'type': 'scrum', 'site': self.url, 'project': 'D'})}), 16)
         self.assertEqual(self.writes, [])
 
+    def test_reading_failure_before_the_creation(self):
+        for part in ('/board/7', '/search/jql'):
+            for status, code in ((403, 43), (500, 11)):
+                self.jira.reads_fail = {part: status}
+                self.assertEqual(self.create(code=code).out, '')
+        self.assertEqual(self.writes, [])
+
     def test_rejected_creation(self):
         self.jira.fail_create = [(400, False, False)]
         first = self.create(code=40)

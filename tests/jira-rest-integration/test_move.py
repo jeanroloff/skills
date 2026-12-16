@@ -42,6 +42,7 @@ class ToBoard(Move):
         self.assertEqual(report['request'], {'board': '7', 'issues': ['D-2', 'D-1']})
         step = self.step(result)
         self.assertEqual((step['state'], step['lots']), ('done', [{'lot': 1, 'code': 0, 'issues': ['D-2', 'D-1']}]))
+        self.assertTrue(step['reconciled'])
         # O Kanban mudou o status, e o relatório mostra os dois.
         first = step['issues'][0]
         self.assertEqual((first['key'], first['place'], first['previousStatus']['name'], first['status']['name']),
@@ -217,6 +218,15 @@ class ToBoard(Move):
         self.jira.answer = lambda r: (500, {}, False) if '/software/' in r.path else answer(r)
         self.assertEqual(self.move('7 D-1', 11).out, '')
         self.assertEqual(self.lots, [])
+        for part in ('/board/7', '/bulkfetch'):
+            self.jira.answer = lambda r, part=part: (503, {}, False) if r.path.endswith(part) else answer(r)
+            self.assertEqual(self.move('7 D-1', 11).out, '')
+
+    def test_reading_that_could_not_be_reconciled(self):
+        self.jira.reconcile = False
+        for args in ('7 D-1 --plan', '7 D-1', '7 D-1'):
+            self.assertFalse(self.step(self.move(args))['reconciled'])
+        self.assertEqual(len(self.lots), 1)
 
 
 class ToBacklog(Move):

@@ -1914,9 +1914,9 @@ jira_assign() {
   _jira_issue_ref "${1:-}" || return 10
   _jira_account_ref "${2:-}" || return 10
   jira_require_init || return 10
-  [ "$2" != me ] || _jira_identity || return $?
+  [ "$2" != me ] || _jira_identity || { _jira_unsent $?; return $?; }
   _jira_account="$(_jira_account_id "$2")" || return $?
-  _jira_state="$(jira_issue_state "$1")" || return $?
+  _jira_state="$(jira_issue_state "$1")" || { _jira_unsent $?; return $?; }
   _jira_assign_step "$_jira_account" "$_jira_state"
 }
 
@@ -2185,7 +2185,7 @@ jira_transition_to() {
     shift 2
   done
   jira_require_init || return 10
-  _jira_state="$(jira_issue_state "$_jira_key")" || return $?
+  _jira_state="$(jira_issue_state "$_jira_key")" || { _jira_unsent $?; return $?; }
   _jira_transition_step "$_jira_target" "$_jira_chosen" "$_jira_known" "$_jira_fields" "$_jira_state"
 }
 
@@ -2456,11 +2456,11 @@ jira_advance_issue() {
   fi
   # A identidade é resolvida aqui, no shell corrente, para valer também nos subshells.
   if [ "$_jira_assign" = me ] || { [ -n "$_jira_text" ] && [ -n "$_jira_resume" ]; }; then
-    _jira_identity || return $?
+    _jira_identity || { _jira_unsent $?; return $?; }
   fi
   [ -z "$_jira_assign" ] || _jira_assign="$(_jira_account_id "$_jira_assign")" || return $?
 
-  _jira_state="$(jira_issue_state "$_jira_key")" || return $?
+  _jira_state="$(jira_issue_state "$_jira_key")" || { _jira_unsent $?; return $?; }
   _jira_target="$(_jira_select '{key, id}' "$_jira_state" -c)" || return $?
   _jira_key="$(_jira_select .key "$_jira_state" -r)" || return $?
   if [ -n "$_jira_evidence" ]; then
@@ -2475,7 +2475,7 @@ jira_advance_issue() {
       _jira_mark="$(_jira_prior comment "$_jira_evidence" '.mark | objects | tojson')" || return $?
       [ -z "$_jira_mark" ] || _jira_mark_check "$_jira_mark" || return 10
     elif [ "$_jira_mode" = run ]; then
-      _jira_mark="$(jira_comment_mark "$_jira_key")" || return $?
+      _jira_mark="$(jira_comment_mark "$_jira_key")" || { _jira_unsent $?; return $?; }
     fi
   fi
 
@@ -2827,13 +2827,14 @@ _jira_board_effect() {
 # Para no primeiro lote que não for aceito. Depois confere todas de uma vez, por leitura.
 # ANTERIORES é um objeto {id: situação} de uma retomada. SPRINT não vazio autoriza tirar a
 # issue de um sprint ativo ou futuro ao devolvê-la ao backlog. Na etapa, lots traz o código de
-# cada lote (null se não foi enviado) e issues, a situação de cada chave.
+# cada lote (null se não foi enviado) e issues, a situação de cada chave. reconciled é false
+# quando o Jira recusou reconcileIssues: nesse caso, o lugar lido pode estar atrasado.
 _jira_move_step() {
   local IFS=$' \t\n'
   local _jira_target="$1" _jira_board="$2" _jira_ref="$3" _jira_resolved="$4"
   local _jira_prior="${5:-}" _jira_resend="${6:-}" _jira_sprint="${7:-}"
   local _jira_found _jira_before _jira_ledger _jira_lots _jira_lot _jira_url _jira_payload _jira_body
-  local _jira_path _jira_effect _jira_result _jira_after='{"issues":[]}' _jira_extra _jira_state _jira_kind
+  local _jira_path _jira_effect _jira_result _jira_after _jira_extra _jira_state _jira_kind
   local _jira_sent='' _jira_number=0 _jira_code=0 _jira_lot_code _jira_attempts
   [ -n "$_jira_prior" ] || _jira_prior='{}'
   _jira_path="$_jira_target/$(_jira_select .id "$_jira_board" -r)/issue" || return $?
@@ -2841,6 +2842,8 @@ _jira_move_step() {
   _jira_found="$(_jira_select .found "$_jira_resolved" -c)" || return $?
   _jira_before="$(_jira_locate "$_jira_board" "$_jira_found")" || { _jira_unsent $?; return $?; }
 
+  # A leitura anterior ao envio também entra na conferência. A mais recente prevalece.
+  _jira_after="$_jira_before"
   # shellcheck disable=SC2016 # $ pertence ao jq
   _jira_ledger="$(_jira_select "$(_jira_move_defs)"'
     .[0] as $resolved | .[1].issues as $places | .[2] as $ref | .[3] as $prior |
@@ -2880,10 +2883,10 @@ _jira_move_step() {
       _jira_effect="$(_jira_board_effect "$_jira_kind")"
     fi
     # shellcheck disable=SC2016 # $ pertence ao jq
-    _jira_result="$(_jira_select "$(_jira_move_defs)"'.[0] as $issues | .[1:] as $lots | ($issues | overall) +
-      {lots: ($lots | to_entries | map({lot: (.key + 1), code: null, issues: .value})), issues: $issues,
-        effects: (if all($issues[]; .state != "pending" and .reason != "sprintRemoval") then [] else [$effect] end)}' "$_jira_ledger $_jira_lots" -cs --arg effect "$_jira_effect")" ||
-      return $?
+    _jira_result="$(_jira_select "$(_jira_move_defs)"'.[0] as $before | .[1] as $issues | .[2:] as $lots | ($issues | overall) +
+      {reconciled: $before.reconciled, lots: ($lots | to_entries | map({lot: (.key + 1), code: null, issues: .value})),
+        issues: $issues, effects: (if all($issues[]; .state != "pending" and .reason != "sprintRemoval")
+          then [] else [$effect] end)}' "$_jira_before $_jira_ledger $_jira_lots" -cs --arg effect "$_jira_effect")" || return $?
     _jira_code="$(_jira_select .code "$_jira_result" -r)" || return $?
     _jira_state="$(_jira_select .state "$_jira_result" -r)" || return $?
     _jira_step move "$_jira_state" "$_jira_code" "$(_jira_select 'del(.state, .code)' "$_jira_result" -c)"
@@ -2927,10 +2930,10 @@ _jira_move_step() {
     done
   fi
   # shellcheck disable=SC2016 # $ pertence ao jq
-  _jira_result="$(_jira_select "$(_jira_move_defs)"'.[0] as $ledger | .[1] as $lots | (.[2:] | map(.issues[])) as $now |
+  _jira_result="$(_jira_select "$(_jira_move_defs)"'.[0] as $ledger | .[1] as $lots | .[2:] as $checks | ($checks | map(.issues[])) as $now |
     ($ledger | map(. as $issue | first($lots[] | select(.code != null and (.issues | index($issue.key)))) as $lot |
       if $issue.state != "pending" then empty else
-      first(($now[] | select(.id == $issue.id)), null) as $seen |
+      ([$now[] | select(.id == $issue.id)] | last) as $seen |
       first(($lot.answer.entries? // [] | .[] | select(.issueKey == $issue.key or (.issueId | tostring) == $issue.id)), null) as $entry |
       $issue + (if $seen then {place: $seen.place, status: $seen.status, previousStatus: $issue.status} +
           ($seen | with_entries(select(.key == "sprint" or .key == "reason"))) else {} end) +
@@ -2941,7 +2944,7 @@ _jira_move_step() {
           errors: [$entry.errors[]? | shown]}
       else {state: "uncertain", code: 15} end | if .state == "failed" then . else del(.priorState) end end)) as $moved |
     ($ledger | map(. as $issue | first(($moved[] | select(.id == $issue.id)), $issue))) as $issues |
-    ($issues | overall) + {lots: ($lots | map({lot, code, issues})), issues: $issues}' \
+    ($issues | overall) + {reconciled: all($checks[]; .reconciled), lots: ($lots | map({lot, code, issues})), issues: $issues}' \
     "$_jira_ledger [$_jira_sent] $_jira_after" -cs --arg target "$_jira_target")" || _jira_result=''
   _jira_lot_code="$(_jira_select .code "$_jira_result" -r 2>/dev/null)" || _jira_lot_code=''
   _jira_extra="$(_jira_select 'del(.state, .code)' "$_jira_result" -c 2>/dev/null)" || _jira_extra=''
@@ -3017,8 +3020,8 @@ _jira_move_flow() {
     _jira_evidence="$(_jira_evidence "$_jira_resume" "$_jira_operation" "$_jira_request_json")" || return 10
     _jira_prior="$(_jira_move_prior "$_jira_evidence")" || return 10
   fi
-  _jira_board="$(_jira_board_read "$_jira_ref")" || return $?
-  _jira_resolved="$(_jira_resolve_issues "$_jira_keys")" || return $?
+  _jira_board="$(_jira_board_read "$_jira_ref")" || { _jira_unsent $?; return $?; }
+  _jira_resolved="$(_jira_resolve_issues "$_jira_keys")" || { _jira_unsent $?; return $?; }
   _jira_steps="$(_jira_move_step "$_jira_target" "$_jira_board" "$_jira_ref" "$_jira_resolved" "$_jira_prior" \
     "$_jira_resend" "$_jira_sprint")" || _jira_code=$?
   # Sem etapa, a leitura inicial falhou e nada foi enviado.
@@ -3311,7 +3314,7 @@ jira_create_and_place() {
   fi
   [ "$_jira_place" != board ] || _jira_ref="$(_jira_board_ref "$_jira_ref")" || return 10
   # A identidade é resolvida no shell corrente, para valer também nos subshells.
-  [ "$(_jira_select '.assignee' "${_jira_defaults:-null}" -r)" != me ] || _jira_identity || return $?
+  [ "$(_jira_select '.assignee' "${_jira_defaults:-null}" -r)" != me ] || _jira_identity || { _jira_unsent $?; return $?; }
   if [ -n "$_jira_defaults" ]; then
     # shellcheck disable=SC2016 # $ pertence ao jq
     _jira_payload="$(_jira_select '.[0] as $defaults | .[2].accountId as $me | .[1] |
@@ -3336,16 +3339,16 @@ jira_create_and_place() {
     _jira_id="$(_jira_prior create "$_jira_evidence" '(.id // .response.id) | strings | select(test("^[0-9]+$"))')" ||
       return 10
     _jira_mark="$(_jira_prior create "$_jira_evidence" '.mark | objects | tojson')" || return 10
-    _jira_identity || return $?
+    _jira_identity || { _jira_unsent $?; return $?; }
   fi
 
   # Um board inacessível é descoberto antes de existir uma issue sem destino.
   if [ "$_jira_place" = board ]; then
-    _jira_board="$(_jira_board_read "$_jira_ref")" || return $?
+    _jira_board="$(_jira_board_read "$_jira_ref")" || { _jira_unsent $?; return $?; }
     _jira_target="${_jira_target%?},\"board\":$_jira_board}"
   fi
   if [ -z "$_jira_evidence" ] && [ "$_jira_mode" = run ]; then
-    _jira_mark="$(_jira_create_mark "$_jira_payload")" || return $?
+    _jira_mark="$(_jira_create_mark "$_jira_payload")" || { _jira_unsent $?; return $?; }
   fi
 
   # Daqui em diante uma escrita pode sair, então nenhum erro encerra sem o relatório.

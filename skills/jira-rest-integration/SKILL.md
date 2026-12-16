@@ -284,7 +284,7 @@ jira_move_to_board BOARD_ID "PROJ-123,PROJ-124" > movimentacao.json
 
 `BOARD_ID` é o número do board, informado pelo usuário ou guardado em `.jira-memories`. Nunca deduzi-lo. Com um valor da memória, passar o contexto para o helper conferir: `'{"id":7,"site":"https://empresa.atlassian.net","project":"PROJ","type":"kanban"}'`, com os valores do projeto atual. Outro site é recusado, e tipo ou projeto diferentes impedem o envio.
 
-A função elimina chaves repetidas, envia em lotes de até 50 e só move o que está comprovadamente no backlog desse board. Depois, confirma pela leitura do board e do backlog. O relatório segue o formato de `jira_advance_issue`, com uma etapa `move`: `lots` traz o código de cada lote (`null` se não foi enviado) e `issues`, o `state`, o `place` e o `status` de cada chave. Ela para no primeiro lote recusado ou sem resposta. Para continuar, repetir o comando com `--resume movimentacao.json`. Issues `uncertain` só são reenviadas com `--resend move`, depois da decisão do usuário.
+A função elimina chaves repetidas, envia em lotes de até 50 e só move o que está comprovadamente no backlog desse board. Depois, confirma pela leitura do board e do backlog. O relatório segue o formato de `jira_advance_issue`, com uma etapa `move`: `lots` traz o código de cada lote (`null` se não foi enviado) e `issues`, o `state`, o `place` e o `status` de cada chave. `reconciled: false` avisa que o Jira não aceitou a leitura sem atraso, e o lugar mostrado pode ser o anterior. Ela para no primeiro lote recusado ou sem resposta. Para continuar, repetir o comando com `--resume movimentacao.json`. Issues `uncertain` só são reenviadas com `--resend move`, depois da decisão do usuário.
 
 Avisar o usuário antes de executar: em um board Kanban, a issue vai para a primeira coluna, o que pode mudar o status dela. `previousStatus` guarda o anterior. Em um board Scrum, a operação não escolhe sprint. Não substituir esta operação por uma edição de status ou de rank.
 
@@ -477,7 +477,7 @@ As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuraç
 | Código | Significado | Conduta |
 |---|---|---|
 | `10` | Falha local, nada foi enviado | Corrigir configuração, argumento ou payload |
-| `11` | Falha de transporte sem efeito no Jira | Pode tentar de novo |
+| `11` | Falha de transporte sem efeito no Jira, ou 5xx na leitura que antecede uma escrita | Pode tentar de novo |
 | `12` | Escrita com resultado desconhecido | Conferir no Jira antes de repetir |
 | `13` | Leitura com corpo inesperado | Não tratar como resultado vazio |
 | `14` | Leitura menor que a pedida, com dados em stdout | Usar os dados como recorte, nunca como conjunto completo |

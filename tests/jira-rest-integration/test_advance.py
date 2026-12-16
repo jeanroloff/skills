@@ -173,8 +173,9 @@ class Flow(Advance):
 
     def test_first_reading_failure_has_no_report(self):
         for kind in ('DEMO-1', 'myself', 'comment'):
-            self.jira.reads_fail = {kind: 403}
-            self.assertEqual(self.advance(code=43).out, '')
+            for status, code in ((403, 43), (500, 11)):
+                self.jira.reads_fail = {kind: status}
+                self.assertEqual(self.advance(code=code).out, '')
         self.assertEqual(self.kinds(), [])
 
     def test_report_survives_a_jq_failure_after_the_writes(self):

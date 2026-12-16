@@ -65,8 +65,12 @@ class Assign(Case):
             self.assertEqual(len(self.requests), 2)
 
     def test_failed_first_reading_sends_nothing(self):
-        self.respond(404, {})
-        self.assertFailed(self.run_shell('jira_assign DEMO-1 conta-1'), 44)
+        # 5xx aqui não é resultado incerto: a escrita nem saiu.
+        for status, code in ((404, 44), (503, 11)):
+            self.respond(status, {})
+            self.assertFailed(self.run_shell('jira_assign DEMO-1 conta-1'), code)
+            self.respond(status, {})
+            self.assertFailed(self.run_shell('jira_transition_to DEMO-1 Feito'), code)
         self.assertEqual(self.writes, [])
 
     def test_reading_that_disagrees(self):
