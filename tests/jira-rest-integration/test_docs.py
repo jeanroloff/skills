@@ -5,7 +5,7 @@ import subprocess
 import unittest
 
 import harness
-from docs import (AGENT, GUIDE, GUIDES, NEW_ISSUE, README, REFERENCES, SITE, Tenant, cited, fences, functions,
+from docs import (AGENT, GUIDE, GUIDES, NEW_ISSUE, README, REFERENCES, REPO_README, SITE, Tenant, cited, fences, functions,
                   writers, yaml)
 
 
@@ -84,14 +84,14 @@ class Examples(harness.Case):
 
 class Text(unittest.TestCase):
     def test_example_syntax(self):
-        for path in GUIDES:
+        for path in (README, REPO_README, *GUIDES):
             for fence in fences(path, 'bash'):
                 for shell in ('/bin/bash', '/bin/zsh'):
                     done = subprocess.run([shell, '-n'], input=fence.text.encode(), capture_output=True)
                     self.assertEqual((done.returncode, done.stderr), (0, b''), f'{shell} {fence}')
 
     def test_data_examples_are_valid(self):
-        for path in GUIDES:
+        for path in (README, *GUIDES):
             for fence in fences(path, 'json'):
                 with self.subTest(str(fence)):
                     json.loads(fence.text)
@@ -100,16 +100,20 @@ class Text(unittest.TestCase):
                     yaml(fence.text)
 
     def test_links_lead_to_files(self):
-        for path in (README, *GUIDES):
+        for path in (README, REPO_README, *GUIDES):
             for target in re.findall(r'\]\(([^)]+)\)', path.read_text(encoding='utf-8')):
                 if not target.startswith('https://'):
-                    self.assertTrue((path.parent / target.split('#')[0]).exists(), f'{path.name}: {target}')
+                    file, _, anchor = target.partition('#')
+                    self.assertTrue((path.parent / file).exists(), f'{path}: {target}')
+                    if anchor:
+                        titles = re.findall(r'(?m)^#+ (.+)$', (path.parent / file).read_text(encoding='utf-8'))
+                        self.assertIn(anchor, [re.sub(r'[^\w -]', '', t).lower().replace(' ', '-') for t in titles])
 
 
 class Guide(unittest.TestCase):
     def test_cited_functions_exist(self):
         known = set(functions())
-        for path in (README, AGENT, *GUIDES):
+        for path in (README, REPO_README, AGENT, *GUIDES):
             self.assertEqual(cited(path.read_text(encoding='utf-8')) - known, set(), path.name)
 
     def test_exit_codes_are_those_of_the_helper(self):
@@ -127,12 +131,54 @@ class Guide(unittest.TestCase):
                          [p.name for p in GUIDES[1:]])
 
     def test_examples_use_only_fictitious_names(self):
-        for path in GUIDES:
+        for path in (README, *GUIDES):
+            # O README cita o próprio repositório, para a instalação.
             text = path.read_text(encoding='utf-8')
+            if path == README:
+                text = text.replace('https://github.com/jeanroloff/skills ', '')
             self.assertEqual(set(re.findall(r'\b([A-Z][A-Z0-9]+)-\d+\b', text)) - {'PROJ', 'UTF'}, set(), path.name)
             self.assertEqual(set(re.findall(r'[\w-]+\.atlassian\.net', text)) - {'empresa.atlassian.net'}, set(), path.name)
             self.assertEqual(set(re.findall(r'[\w.]+@[\w.]+\w', text)) - {'email@empresa.com'}, set(), path.name)
             self.assertNotRegex(text, r'/Users/|/home/|github\.com/(?!org/repo/)')
+
+
+class Readme(unittest.TestCase):
+    """O README da skill acompanha o que a instalação e a configuração fazem."""
+
+    text = README.read_text(encoding='utf-8')
+
+    def test_install_commands_name_this_skill(self):
+        for path in (README, REPO_README):
+            commands = re.findall(r'npx skills? (?:add|update) [^\n`]+', path.read_text(encoding='utf-8'))
+            self.assertTrue(commands, path)
+            for command in commands:
+                self.assertRegex(command, rf'^npx skills (add (https://github\.com/)?jeanroloff/skills --skill |update ){harness.SKILL.name}')
+
+    def test_quoted_messages_are_those_of_the_helper(self):
+        helper = harness.HELPER.read_text(encoding='utf-8')
+        table = self.text.split('## Solução de problemas')[1].split('\n## ')[0]
+        quoted = [m for m in re.findall(r'(?m)^\| `([^`]+)` \|', table) if not m.startswith('HTTP ')]
+        self.assertGreaterEqual(len(quoted), 6)
+        for message in quoted:
+            self.assertIn(message.rstrip('.'), helper)
+
+    def test_memory_excerpt_follows_the_setup_example(self):
+        def within(part, whole, where=''):
+            for key, value in part.items():
+                self.assertIn(key, whole, where)
+                if isinstance(value, dict):
+                    within(value, whole[key], f'{where}/{key}')
+                else:
+                    self.assertEqual(value, whole[key], f'{where}/{key}')
+        excerpt, = [yaml(f.text) for f in fences(README, 'yaml')]
+        if excerpt is None:
+            self.skipTest('Ruby não instalado')
+        within(excerpt, yaml(fences(REFERENCES / 'setup.md', 'yaml')[0].text))
+
+    def test_invocation_matches_the_setup_guide(self):
+        self.assertIn('`configurar`', (REFERENCES / 'setup.md').read_text(encoding='utf-8'))
+        for call in ('/', '$'):
+            self.assertIn(f'`{call}{harness.SKILL.name} configurar PROJ`', self.text)
 
 
 class Distribution(unittest.TestCase):

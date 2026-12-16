@@ -10,7 +10,8 @@ from test_create_flow import ME, Site
 
 REFERENCES = harness.SKILL / 'references'
 GUIDE = harness.SKILL / 'SKILL.md'
-README = harness.REPO / 'README.md'
+README = harness.SKILL / 'README.md'
+REPO_README = harness.REPO / 'README.md'
 AGENT = harness.SKILL / 'agents' / 'openai.yaml'
 GUIDES = [GUIDE, *sorted(REFERENCES.glob('*.md'))]
 # Endereço usado nos exemplos. Na execução, dá lugar ao do simulador.

@@ -1,67 +1,24 @@
 # Skills
 
-Repositório pessoal de skills para instalar e compartilhar via `npx skill`.
+Repositório pessoal de skills para agentes de IA, instaladas com a CLI [`skills`](https://github.com/vercel-labs/skills).
 
 ## Skills disponíveis
 
-- `jira-rest-integration`: consulta e altera issues do Jira Cloud pelas APIs REST oficiais, com credenciais do arquivo `.jira-integration` do projeto atual.
+| Skill | Para que serve |
+|---|---|
+| [jira-rest-integration](skills/jira-rest-integration/README.md) | Ler, criar e alterar issues do Jira Cloud e movê-las entre backlog, board e sprint, com credenciais do arquivo `.jira-integration` do projeto |
+
+O README de cada skill traz requisitos, configuração, uso e limitações.
 
 ## Instalação
 
-Instalação a partir do GitHub, depois de publicar o repositório:
+Na raiz do projeto em que a skill será usada:
 
 ```bash
-SKILL_BASE_URL=https://github.com/jeanroloff/skills/tree/main npx skill skills/jira-rest-integration
+npx skills add jeanroloff/skills --skill jira-rest-integration
 ```
 
-O pacote npm `skill` atual instala pacotes no formato `skills/<nome>`. Se você estiver usando uma CLI que expõe o subcomando `add`, o pacote desta skill continua sendo:
-
-```bash
-npx skill add skills/jira-rest-integration
-```
-
-## jira-rest-integration
-
-### Cobertura
-
-| API | Usada para |
-|---|---|
-| Core, `/rest/api/3` | Ler, buscar, criar, editar, atribuir, comentar, vincular e transicionar issues, baixar anexos e consultar campos |
-| Agile, `/rest/agile/1.0` | Ler boards e sprints e mover issues entre backlog, board e sprint |
-| Software, `/rest/software/1.0` | Ler as issues de um board, do backlog e de um sprint |
-
-Só atende Jira Cloud. Põe issues em um sprint ativo ou futuro, mas não cria, inicia nem encerra sprints, não altera rank, não remove issues, vínculos ou responsáveis e não envia anexos. Operações sem função própria podem ser feitas com `jira_curl`.
-
-### Requisitos
-
-- Bash 3.2 ou superior, ou Zsh. O helper foi testado no macOS.
-- `curl`, `jq` 1.6 ou superior, `git` e `awk`. A repetição automática de leituras exige curl 7.84 ou superior.
-- Um arquivo `.jira-integration` na raiz do projeto, fora do Git:
-
-```env
-JIRA_URL=https://empresa.atlassian.net
-JIRA_EMAIL=email@empresa.com
-JIRA_API_TOKEN=token
-```
-
-### Uso mínimo
-
-```bash
-source "<skill-dir>/references/jira-rest-integration.sh"
-jira_init
-jira_issue_context PROJ-123
-jira_search "project = PROJ AND statusCategory != Done ORDER BY updated DESC" 10
-jira_advance_issue PROJ-123 --plan --to "Code Review" --comment "Pronto para revisão."
-```
-
-`--plan` mostra o que seria feito, sem alterar o Jira. O helper não pede confirmação: a autorização é conferida por quem o chama.
-
-### Documentação
-
-- [SKILL.md](skills/jira-rest-integration/SKILL.md): guia principal, com exemplos, autorização, códigos de saída e recuperação.
-- [references](skills/jira-rest-integration/references): detalhes por assunto.
-- [memory.md](skills/jira-rest-integration/references/memory.md): formato do arquivo opcional `.jira-memories`.
-- [migration.md](skills/jira-rest-integration/references/migration.md): contratos que mudaram em relação à primeira versão e como adaptar scripts.
+Use `--list` no lugar de `--skill` e do nome para ver as disponíveis, e `--global` para instalar em todos os seus projetos.
 
 ## Testes
 
@@ -83,6 +40,7 @@ skills/
 |-- LICENSE
 |-- skills/
 |   `-- jira-rest-integration/
+|       |-- README.md
 |       |-- SKILL.md
 |       |-- agents/
 |       |   `-- openai.yaml
