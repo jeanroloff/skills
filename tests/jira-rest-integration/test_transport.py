@@ -4,7 +4,9 @@ import json
 from harness import Case, EMAIL, TOKEN
 
 ISSUE = {'id': '10001', 'key': 'DEMO-1', 'fields': {
-    'summary': 'Exemplo com acentuação', 'status': {'name': 'A fazer'}, 'issuetype': {'name': 'Task'},
+    'summary': 'Exemplo com acentuação', 'project': {'id': '100', 'key': 'DEMO', 'name': 'Demonstração'},
+    'status': {'id': '1', 'name': 'A fazer', 'statusCategory': {'id': 2, 'key': 'new', 'name': 'Itens'}},
+    'issuetype': {'id': '10', 'name': 'Task', 'subtask': False}, 'updated': '2026-01-02T03:04:05.000+0000',
     'priority': {'name': 'Média'}, 'assignee': None, 'labels': ['demo'], 'description': None}}
 
 

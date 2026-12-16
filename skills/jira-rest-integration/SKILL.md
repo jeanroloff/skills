@@ -103,6 +103,15 @@ jira_issue_fields PROJ-123 "status,duedate,customfield_10010"
 
 `jira_issue_summary` também pede apenas os campos que mostra. Um campo inexistente ou que não se aplica à issue não gera erro: ele só não aparece em `.fields`, o que é diferente de vir `null`. Usar `jira_get_issue CHAVE [expand]` somente quando for preciso a issue inteira ou uma expansão, como `changelog`.
 
+Conferir só o estado, antes ou depois de uma escrita:
+
+```bash
+jira_issue_state PROJ-123
+jira_issue_state PROJ-123 "labels,duedate"
+```
+
+A saída traz `key`, `id`, `project`, `type`, `status` (com `category`), `assignee` e `updated`, com os respectivos IDs. `assignee` é `null` quando não há responsável. O segundo argumento acrescenta em `.fields` o valor original dos campos alterados pela escrita. Comparar esses valores com o pedido em vez de reler e analisar a issue inteira. Se um campo pedido não aparecer em `.fields`, o Jira não o devolveu, e o valor não está confirmado.
+
 Pesquisar por JQL:
 
 ```bash

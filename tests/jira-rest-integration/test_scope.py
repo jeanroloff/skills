@@ -29,6 +29,7 @@ jira_adf_text texto
 jira_get_issue DEMO-1
 jira_issue_summary DEMO-1
 jira_issue_fields DEMO-1 summary
+jira_issue_state DEMO-1 labels
 jira_search "project = DEMO"
 jira_search_all "project = DEMO"
 jira_get_comments DEMO-1
@@ -45,7 +46,7 @@ jira_fields
 class Scope(Case):
     def prepare_all(self):
         (self.project / 'payload.json').write_text('{"fields":{"summary":"novo"}}')
-        for status, body in ((200, ISSUE), (200, ISSUE), (200, ISSUE), (200, {'issues': []}), (200, {'issues': []}),
+        for status, body in ((200, ISSUE), (200, ISSUE), (200, ISSUE), (200, ISSUE), (200, {'issues': []}), (200, {'issues': []}),
                              (200, {'comments': []}),
                              (201, {'id': '1'}), (200, {'transitions': []}), (204, None),
                              (201, {'id': '1', 'key': 'DEMO-3'}), (204, None), (201, None), (200, [])):

@@ -755,13 +755,35 @@ _jira_payload_file() {
   printf '%s\n' "$_jira_payload"
 }
 
-# _jira_select FILTRO JSON
-# Aplica um filtro a uma resposta já recebida.
+# _jira_select FILTRO JSON [OPÇÕES_DO_JQ ...]
+# Aplica um filtro a uma resposta já recebida. O filtro pode usar _jira_jq_defs.
 _jira_select() {
-  \jq "$1" <<<"$2" || {
+  local _jira_filter="$1" _jira_json="$2"
+  shift 2
+  \jq "$@" "$(_jira_jq_defs)
+$_jira_filter" <<<"$_jira_json" || {
     printf '%s\n' "Não foi possível interpretar a resposta do Jira." >&2
     return 13
   }
+}
+
+# Definições jq compartilhadas pelas funções de leitura.
+_jira_jq_defs() {
+  cat <<'JIRA_JQ'
+def named: if . == null then null else {id, name} end;
+def user: if . == null then null else {accountId, displayName} end;
+def status: {id, name, category: .statusCategory.key};
+# Estado mínimo de uma issue. Sem projeto, tipo ou status, não há estado confiável.
+def state:
+  if ([.fields | .project, .issuetype, .status | type] | unique) != ["object"]
+  then error("resposta sem projeto, tipo ou status") else . end |
+  {key, id,
+    project: (.fields.project | {id, key}),
+    type: (.fields.issuetype | {id, name, subtask}),
+    status: (.fields.status | status),
+    assignee: (.fields.assignee | user),
+    updated: .fields.updated};
+JIRA_JQ
 }
 
 # jira_adf_text TEXTO
@@ -888,6 +910,32 @@ _jira_interrupted() {
   [ "$2" -eq 0 ] ||
     printf '%s\n' "A leitura falhou depois de $2 página(s). Os itens já lidos foram descartados." >&2
   return "$1"
+}
+
+# jira_issue_state CHAVE [CAMPOS]
+# Estado mínimo: key, id, project, type, status, assignee (null sem responsável) e
+# updated, com os IDs. Com CAMPOS, inclui em fields o valor original de cada um, o
+# que permite conferir em uma só leitura o que uma escrita alterou. Campo que o Jira
+# não devolveu fica ausente de fields. key é a chave atual, mesmo se a issue mudou.
+jira_issue_state() {
+  local IFS=$' \t\n'
+  local _jira_fields='' _jira_issue
+  if [ -n "${2:-}" ]; then
+    _jira_fields="$(_jira_field_list "$2")" || return 10
+    case ",$_jira_fields" in
+      *,-* | *'*'*) _jira_local_error "Informe os campos pelo ID, sem * nem exclusões."; return 10 ;;
+    esac
+  fi
+  jira_require_init || return 10
+  _jira_issue="$(jira_issue_fields "${1:-}" \
+    "project,issuetype,status,assignee,updated${_jira_fields:+,$_jira_fields}")" || return $?
+
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_select '
+    ($requested | split(",")) as $names | .fields as $fields |
+    state + if ($names | length) == 0 then {} else
+      {fields: ($fields | with_entries(select(.key as $name | $names | index($name))))} end
+  ' "$_jira_issue" -c --arg requested "$_jira_fields"
 }
 
 # _jira_search_page JQL CAMPOS MÁXIMO [TOKEN]
