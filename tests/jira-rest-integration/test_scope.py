@@ -26,6 +26,7 @@ ALL_CALLS = r'''
 jira_api_url issue/DEMO-1
 jira_project_root; jira_config_path; jira_memories_path
 jira_adf_text texto
+jira_adf_text texto | jira_adf_to_text
 jira_get_issue DEMO-1
 jira_issue_summary DEMO-1
 jira_issue_fields DEMO-1 summary
