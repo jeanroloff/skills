@@ -653,7 +653,8 @@ _jira_payload_check() {
 
 # _jira_payload_file ARQUIVO
 # Imprime o conteúdo de um payload de edição depois de validá-lo. Aceita - para
-# ler da entrada padrão. O conteúdo é enviado como está, sem ser reescrito.
+# ler da entrada padrão. O conteúdo é enviado como está, sem ser reescrito, o que
+# preserva documentos ADF com listas, links, menções e blocos de código.
 _jira_payload_file() {
   local _jira_file="$1" _jira_payload _jira_problem
   if [ "$_jira_file" != - ]; then
@@ -675,6 +676,9 @@ _jira_payload_file() {
       elif length == 0 then "O payload não altera nada."
       elif ([.fields, .update] | map(type) - ["object", "null"] | length) > 0 then
         "fields e update devem ser objetos."
+      elif any(.. | objects | select(.type == "doc" and (.content | type) == "array") | .. | objects;
+               .type == "text" and (.text | type) == "string" and .text == "") then
+        "O payload tem um nó de texto ADF vazio, o que o Jira não aceita."
       else "" end
     end' <<<"$_jira_payload" 2>/dev/null)" || _jira_problem="O payload não é JSON válido."
   [ -z "$_jira_problem" ] || { _jira_local_error "$_jira_problem"; return 10; }
@@ -690,15 +694,27 @@ _jira_select() {
   }
 }
 
+# jira_adf_text TEXTO
+# Converte texto simples em um documento ADF. Linhas em branco separam parágrafos
+# e as demais quebras de linha viram hardBreak. Nenhum nó de texto fica vazio:
+# texto em branco resulta em um documento sem conteúdo.
 jira_adf_text() {
-  \jq -n --arg text "$1" '{
-    version: 1,
-    type: "doc",
-    content: [{
-      type: "paragraph",
-      content: [{type: "text", text: $text}]
-    }]
-  }'
+  \jq -n --arg text "${1:-}" '
+    ($text | gsub("\r\n?"; "\n") | split("\n")) as $lines |
+    reduce ($lines[], "") as $line ({paragraphs: [], lines: []};
+      if ($line | test("\\S")) then .lines += [$line]
+      elif (.lines | length) > 0 then {paragraphs: (.paragraphs + [.lines]), lines: []}
+      else .
+      end) |
+    {
+      version: 1,
+      type: "doc",
+      content: (.paragraphs | map({
+        type: "paragraph",
+        content: (reduce .[] as $line ([];
+          (if length > 0 then . + [{type: "hardBreak"}] else . end) + [{type: "text", text: $line}]))
+      }))
+    }'
 }
 
 jira_get_issue() {
@@ -757,12 +773,13 @@ jira_add_comment() {
   local _jira_comment_text="${2:-}"
   local _jira_url _jira_payload
   _jira_issue_ref "$_jira_issue_key" || return 10
+  _jira_required "o texto do comentário" "$_jira_comment_text" || return 10
   jira_require_init || return 10
   _jira_url="$(jira_api_url "issue/$_jira_issue_key/comment")" || return 10
   _jira_payload="$(
     \jq -n --argjson body "$(jira_adf_text "$_jira_comment_text")" '{body: $body}'
   )" || _jira_payload=''
-  _jira_payload_check "$_jira_payload" '.body.type == "doc"' || return 10
+  _jira_payload_check "$_jira_payload" '.body.content | length > 0' || return 10
 
   _jira_request write 'has("id")' POST "$_jira_url" "$_jira_payload"
 }
@@ -821,12 +838,11 @@ jira_create_issue() {
       --arg issue_type "$_jira_issue_type" \
       --argjson description "$(jira_adf_text "$_jira_description")" \
       '{
-        fields: {
+        fields: ({
           project: {key: $project},
           summary: $summary,
-          issuetype: {name: $issue_type},
-          description: $description
-        }
+          issuetype: {name: $issue_type}
+        } + if ($description.content | length) > 0 then {description: $description} else {} end)
       }'
   )" || _jira_payload=''
   _jira_payload_check "$_jira_payload" '.fields.summary | type == "string"' || return 10

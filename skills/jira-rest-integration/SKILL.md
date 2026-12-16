@@ -131,6 +131,8 @@ Criar issue, após confirmação:
 jira_create_issue PROJ "Resumo da issue" Task "Descrição da issue"
 ```
 
+Em `jira_create_issue` e `jira_add_comment`, o texto é simples: uma linha em branco separa parágrafos e as outras quebras de linha são mantidas dentro do parágrafo. Markdown e marcação wiki não são interpretados. A descrição é opcional e é omitida quando vazia. Comentário vazio é recusado. Para formatação rica (listas, links, menções, blocos de código), enviar um documento ADF pronto no arquivo de `jira_edit_issue_file`, que não é convertido. Nós de texto ADF nunca podem ser vazios.
+
 Editar issue, após confirmação. O arquivo contém o corpo da edição, com `fields` e/ou `update`, e é enviado como está:
 
 ```bash
