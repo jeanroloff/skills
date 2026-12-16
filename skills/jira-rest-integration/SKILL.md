@@ -69,7 +69,7 @@ Evitar chamadas repetidas para metadados que raramente mudam. Antes de chamar `j
 
 Use `.jira-memories` para:
 
-- montar JQL com o `project_key` e a `project_tag` padrão;
+- montar JQL com `project.key` e `project.tag`;
 - preencher labels/tags recorrentes em novas issues;
 - escolher issue types usados pelo projeto;
 - mapear nomes e IDs de status de tasks;
@@ -392,83 +392,9 @@ Testes adicionados:
 
 ## Memórias Do Projeto
 
-Se existir `.jira-memories` na raiz do projeto, ler como contexto auxiliar antes de montar payloads, montar JQL, escolher labels/tags, interpretar status ou transicionar issues. Esse arquivo é um cache operacional do projeto e deve reduzir consultas repetidas ao Jira.
+Se existir `.jira-memories` na raiz do projeto, ler como dado auxiliar, sem executar, antes de montar payloads ou JQL, escolher labels ou transicionar issues. O pedido do usuário define o objetivo, a API diz o estado atual e a memória só fornece padrões. O helper não lê esse arquivo: os valores entram em `--known`, `--defaults` e no objeto do board.
 
-Esse arquivo pode guardar apenas informações não secretas, como:
-
-- project key padrão;
-- tag/label principal do projeto;
-- labels comuns;
-- nomes e IDs de campos customizados;
-- issue types usados pelo projeto;
-- códigos, IDs e nomes de status de tasks;
-- nomes e IDs de transitions mais comuns;
-- filtros JQL recorrentes;
-- convenções de branch, PR e comentários.
-
-Não colocar tokens, senhas ou dados sensíveis em `.jira-memories`.
-
-Formato recomendado:
-
-```yaml
-project:
-  key: PROJ
-  tag: minha-tag
-  default_labels:
-    - minha-tag
-    - backend
-
-issue_types:
-  task: Task
-  bug: Bug
-  story: Story
-
-task_statuses:
-  todo:
-    id: "10000"
-    name: "To Do"
-  in_progress:
-    id: "10001"
-    name: "In Progress"
-  review:
-    id: "10002"
-    name: "Code Review"
-  done:
-    id: "10003"
-    name: "Done"
-
-transitions:
-  Task:
-    "To Do":
-      start_progress:
-        id: "21"
-        name: "Start Progress"
-    "In Progress":
-      send_to_review:
-        id: "31"
-        name: "Code Review"
-      done:
-        id: "41"
-        name: "Done"
-
-custom_fields:
-  sprint:
-    id: customfield_10020
-    name: Sprint
-  story_points:
-    id: customfield_10016
-    name: Story point estimate
-
-jql:
-  active_tasks: "project = PROJ AND labels = minha-tag AND statusCategory != Done ORDER BY updated DESC"
-  my_open_tasks: "project = PROJ AND assignee = currentUser() AND statusCategory != Done ORDER BY priority DESC"
-
-workflow_notes:
-  branch_pattern: "feat/PROJ-123-descricao-curta"
-  start_comment: "Iniciando implementacao."
-```
-
-Ao atualizar `.jira-memories`, preservar entradas existentes, adicionar apenas dados confirmados pela API ou informados pelo usuário, e manter o arquivo legível para edição manual. Se houver conflito entre memória e API, a API vence.
+Ler [references/memory.md](references/memory.md) antes de montar um desses JSON, quando o arquivo usar nomes antigos (`project_key`, `project_tag`) ou estiver sem `site`, e antes de criar ou atualizar `.jira-memories`.
 
 ## Erros Comuns
 
