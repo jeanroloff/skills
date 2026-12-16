@@ -108,7 +108,11 @@ _jira_config_scan() {
 
 # jira_config_value CHAVE [ARQUIVO]
 jira_config_value() {
-  _jira_config_scan "${2:-$(jira_config_path)}" "${1:?informe a chave}"
+  [ -n "${1:-}" ] || {
+    printf '%s\n' "Informe a chave: jira_config_value CHAVE [ARQUIVO]." >&2
+    return 1
+  }
+  _jira_config_scan "${2:-$(jira_config_path)}" "$1"
 }
 
 # Situação de .jira-integration na raiz atual: missing, tracked, ignored ou

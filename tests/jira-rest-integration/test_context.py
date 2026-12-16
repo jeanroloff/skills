@@ -123,3 +123,9 @@ class ConfigFile(Case):
         self.assertOk(result)
         self.assertEqual(result.out, f'{EMAIL}\n')
         self.assertFailed(self.run_shell('jira_config_value INEXISTENTE'))
+
+    def test_config_value_without_key_does_not_end_the_shell(self):
+        for setup in ('', 'set -u'):
+            result = self.run_shell(f'{setup}; jira_config_value; echo "vivo $?"')
+            self.assertEqual(result.out, 'vivo 1\n')
+            self.assertIn('Informe a chave', result.err)
