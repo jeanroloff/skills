@@ -304,11 +304,15 @@ As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuraç
 
 Os limites de tempo são variáveis opcionais do shell, em segundos, e não pertencem ao `.jira-integration`: `JIRA_CONNECT_TIMEOUT` (conexão, padrão 10), `JIRA_MAX_TIME` (requisição JSON completa, padrão 60) e `JIRA_STALL_TIMEOUT` (transferência parada, padrão 60). Exemplo: `JIRA_MAX_TIME=120 jira_fields`. Downloads por `jira_curl` não têm limite total, e opções como `--max-time` passadas a ele prevalecem. Tempo esgotado na conexão devolve `11`. Depois do envio de uma escrita, devolve `12`.
 
+Em `429` ou `503` com `Retry-After`, o helper repete sozinho apenas leituras, com espera crescente, até `JIRA_MAX_ATTEMPTS` tentativas (padrão 4, e 1 desliga) e `JIRA_RETRY_BUDGET` segundos de espera somada (padrão 60). Criação, edição, comentário, vínculo e transição nunca são repetidos: em `69` (HTTP 429), aguardar o tempo informado em stderr e só então decidir. Não criar laços de repetição por fora. A repetição exige curl 7.84 ou superior.
+
 `jira_curl` é transporte bruto: um erro HTTP devolve `0`, a menos que o chamador use `--fail`. Em chamadas manuais, conferir o status com `-w`.
 
 - `401 Unauthorized`: token inválido, expirado ou email incorreto.
 - `403 Forbidden`: usuário sem permissão no projeto ou operação.
 - `404 Not Found`: issue inexistente, URL incorreta ou falta de permissão.
+- `410 Gone`: endpoint retirado pela Atlassian. Repetir não resolve.
+- `429 Too Many Requests`: limite de requisições. Respeitar a espera pedida.
 - `400 Bad Request`: payload inválido, campo customizado errado ou formato ADF incorreto.
 
 Para campos customizados, buscar metadados antes de editar:

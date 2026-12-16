@@ -27,12 +27,14 @@
 # chamada antes do envio e, fora isso, o código do próprio curl.
 #
 # Ajustes operacionais, lidos do shell ou do ambiente e nunca de .jira-integration.
-# Todos em segundos, inteiros maiores que zero:
+# Inteiros maiores que zero, em segundos, exceto o número de tentativas:
 #   JIRA_CONNECT_TIMEOUT  conexão e TLS, em toda chamada (padrão 10)
 #   JIRA_MAX_TIME         requisição JSON completa (padrão 60)
 #   JIRA_STALL_TIMEOUT    transferência parada, em toda chamada (padrão 60)
+#   JIRA_MAX_ATTEMPTS     tentativas por requisição JSON, 1 desliga a repetição (padrão 4)
+#   JIRA_RETRY_BUDGET     soma das esperas entre tentativas (padrão 60)
 # jira_curl não tem limite total, para não cortar downloads longos. Opções de tempo
-# passadas a ele prevalecem sobre estes valores.
+# passadas a ele prevalecem sobre estes valores. Ele nunca repete por conta própria.
 #
 # A barra em \jq ignora aliases interativos, como jq='jq -C'.
 
@@ -472,17 +474,41 @@ _jira_error_detail() {
   printf '%s' "$_jira_detail"
 }
 
+# _jira_retry_wait RETRY_AFTER TENTATIVA SALDO ALEATÓRIO
+# Imprime quantos segundos esperar: pelo menos Retry-After, crescente a cada
+# tentativa (2, 4, 8... até 30), com variação aleatória de até 30% e sem passar do
+# saldo. Falha se Retry-After for ausente, inválido ou maior que o saldo.
+_jira_retry_wait() {
+  local _jira_wait=2 _jira_step=1
+  case "$1" in
+    '' | *[!0-9]* | 0?* | ???????*) return 1 ;;
+  esac
+  [ "$1" -le "$3" ] || return 1
+  while [ "$_jira_step" -lt "$2" ] && [ "$_jira_wait" -lt 30 ]; do
+    _jira_wait=$((_jira_wait * 2))
+    _jira_step=$((_jira_step + 1))
+  done
+  [ "$_jira_wait" -le 30 ] || _jira_wait=30
+  [ "$_jira_wait" -ge "$1" ] || _jira_wait="$1"
+  _jira_wait=$((_jira_wait + $4 % (_jira_wait * 3 / 10 + 2)))
+  [ "$_jira_wait" -le "$3" ] || _jira_wait="$3"
+  printf '%s\n' "$_jira_wait"
+}
+
 # _jira_request CLASSE ESPERADO MÉTODO URL [CORPO]
 # Camada JSON sobre jira_curl. Imprime o corpo só em caso de sucesso.
 #   CLASSE    read: sem efeito no Jira, inclusive POST de pesquisa
 #             idempotent: escrita que pode ser repetida com o mesmo resultado
-#             write: qualquer outra escrita
+#             write: qualquer outra escrita. Nunca é repetida
+#   Só read e idempotent são repetidas, e só em 429 ou 503 com Retry-After válido,
+#   como orienta a Atlassian. Falha de transporte e demais status não são repetidos.
 #   ESPERADO  empty: sucesso sem corpo (um corpo JSON também é aceito e impresso)
 #             ou expressão jq que precisa ser verdadeira para o corpo recebido
 _jira_request() {
   local _jira_class="$1" _jira_expected="$2" _jira_method="$3" _jira_url="$4"
   local _jira_body="${5:-}"
-  local _jira_output _jira_status _jira_started _jira_detail _jira_max_time _jira_code=0
+  local _jira_output _jira_status _jira_started _jira_retry_after _jira_detail
+  local _jira_max_time _jira_attempts _jira_budget _jira_wait _jira_attempt=1 _jira_code=0
   local _jira_newline='
 '
   case "$_jira_class" in
@@ -494,23 +520,51 @@ _jira_request() {
   esac
   jira_require_init || return 10
   _jira_max_time="$(_jira_setting JIRA_MAX_TIME 60 "${JIRA_MAX_TIME:-}")" || return 10
+  _jira_attempts="$(_jira_setting JIRA_MAX_ATTEMPTS 4 "${JIRA_MAX_ATTEMPTS:-}")" || return 10
+  _jira_budget="$(_jira_setting JIRA_RETRY_BUDGET 60 "${JIRA_RETRY_BUDGET:-}")" || return 10
 
   set -- --globoff --max-time "$_jira_max_time" -H "Accept: application/json"
   [ "$_jira_method" = GET ] || set -- "$@" -X "$_jira_method"
   [ -z "$_jira_body" ] ||
     set -- "$@" -H "Content-Type: application/json" --data-binary @-
-  _jira_output="$(jira_curl "$@" -w '\n%{http_code} %{time_pretransfer}' "$_jira_url" <<<"$_jira_body")" ||
-    _jira_code=$?
-  _jira_status="${_jira_output##*"$_jira_newline"}"
-  _jira_started="${_jira_status#* }"
-  _jira_status="${_jira_status%% *}"
-  _jira_output="${_jira_output%"$_jira_newline"*}"
+  # Curl anterior ao 7.84 não conhece %header e devolve o texto literal, que não é
+  # um Retry-After válido. Nesse caso, não há repetição.
+  set -- "$@" -w '\n%{http_code} %{time_pretransfer} %header{retry-after}' "$_jira_url"
+
+  while :; do
+    _jira_code=0
+    _jira_output="$(jira_curl "$@" <<<"$_jira_body")" || _jira_code=$?
+    _jira_status="${_jira_output##*"$_jira_newline"}"
+    _jira_output="${_jira_output%"$_jira_newline"*}"
+    _jira_started="${_jira_status#* }"
+    _jira_status="${_jira_status%% *}"
+    _jira_retry_after="${_jira_started#* }"
+    _jira_started="${_jira_started%% *}"
+
+    case "$_jira_class:$_jira_status" in
+      read:429 | read:503 | idempotent:429 | idempotent:503) ;;
+      *) break ;;
+    esac
+    [ "$_jira_attempt" -lt "$_jira_attempts" ] || break
+    _jira_wait="$(_jira_retry_wait "$_jira_retry_after" "$_jira_attempt" "$_jira_budget" "${RANDOM:-0}")" ||
+      break
+    _jira_attempt=$((_jira_attempt + 1))
+    _jira_budget=$((_jira_budget - _jira_wait))
+    printf '%s\n' \
+      "Jira respondeu HTTP $_jira_status. Tentativa $_jira_attempt de $_jira_attempts em $_jira_wait s." >&2
+    command sleep "$_jira_wait" || break
+  done
 
   case "$_jira_status" in
     [345][0-9][0-9])
       # Um status de erro já recebido vale mesmo que o corpo tenha sido cortado.
       _jira_detail="$(_jira_error_detail "$_jira_output")"
       printf '%s\n' "Jira respondeu HTTP $_jira_status${_jira_detail:+: $_jira_detail}" >&2
+      case "$_jira_status:$_jira_retry_after" in
+        429:[0-9]* | 503:[0-9]*)
+          printf '%s\n' "Espera pedida pelo Jira antes de nova tentativa: ${_jira_retry_after%%[!0-9]*} s." >&2
+          ;;
+      esac
       _jira_code=0
       _jira_http_exit "$_jira_status" || _jira_code=$?
       if [ "$_jira_class" != read ] && _jira_exit_is_uncertain "$_jira_code"; then
