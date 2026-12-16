@@ -1,0 +1,85 @@
+"""Carregar e usar o helper não altera o estado do shell chamador."""
+from harness import Case
+from test_transport import ISSUE
+
+# Imprime variáveis, opções, traps e diretório em formato comparável. As variáveis
+# voláteis do próprio shell e o contexto público do helper ficam de fora.
+SNAPSHOT = r'''
+snapshot() {
+  {
+    if [ -n "${ZSH_VERSION:-}" ]; then typeset; else ( set -o posix; set ); fi |
+      LC_ALL=C grep -Ev '^(integer |readonly |array |tied |undefined |float |local |[0-9]+ )*(_|[?!#$*@0-9-]|RANDOM|SRANDOM|SECONDS|LINENO|BASH_.*|PIPESTATUS|pipestatus|status|FUNCNAME|EPOCH.*|TTYIDLE|ERRNO|zsh_.*|ZSH_EVAL_CONTEXT|ZSH_SUBSHELL|PPID|JIRA_(URL|EMAIL|API_TOKEN)|_JIRA_CTX_[A-Z]+)='
+    set +o
+    trap
+    pwd
+    printf '%s\n' "$PATH" "$#" "$@"
+  }
+}
+'''
+
+# Nomes comuns em scripts e nomes especiais do Zsh.
+CALLER_VARS = ('key', 'config_path', 'root', 'issue_key', 'expand', 'jql', 'max_results', 'summary',
+               'comment_text', 'transition_id', 'project_key', 'issue_type', 'description', 'body', 'url',
+               'payload_file', 'inward_issue', 'outward_issue', 'link_type', 'endpoint', 'line', 'code')
+
+ALL_CALLS = r'''
+jira_api_url issue/DEMO-1
+jira_project_root; jira_config_path; jira_memories_path
+jira_adf_text texto
+jira_get_issue DEMO-1
+jira_issue_summary DEMO-1
+jira_search "project = DEMO"
+jira_get_comments DEMO-1
+jira_add_comment DEMO-1 texto
+jira_transition_names DEMO-1
+jira_transition_issue DEMO-1 21
+jira_create_issue DEMO resumo
+jira_edit_issue_file DEMO-1 payload.json
+jira_link_issues DEMO-1 DEMO-2
+jira_fields
+'''
+
+
+class Scope(Case):
+    def prepare_all(self):
+        (self.project / 'payload.json').write_text('{"fields":{"summary":"novo"}}')
+        for status, body in ((200, ISSUE), (200, ISSUE), (200, {'issues': []}), (200, {'comments': []}),
+                             (201, {'id': '1'}), (200, {'transitions': []}), (204, None),
+                             (201, {'id': '1', 'key': 'DEMO-3'}), (204, None), (201, None), (200, [])):
+            self.respond(status, body)
+
+    def check_unchanged(self, setup, calls, env=None):
+        assigned = ''.join(f'{name}=original\n' for name in CALLER_VARS)
+        result = self.run_shell(f'''{SNAPSHOT}
+            {assigned}
+            trap 'echo saida >/dev/null' EXIT
+            trap 'echo term >/dev/null' TERM
+            set -- um "dois três"
+            {setup}
+            snapshot "$@" > "$TMPDIR/antes"
+            source "$HELPER"
+            {{ {calls}
+            }} >/dev/null
+            snapshot "$@" > "$TMPDIR/depois"
+            diff "$TMPDIR/antes" "$TMPDIR/depois" && command -v jq >/dev/null''', source=False, env=env)
+        self.assertOk(result)
+        self.assertEqual(result.out, '')
+
+    def test_loading_has_no_side_effects(self):
+        self.check_unchanged('', ':')
+
+    def test_direct_calls_preserve_caller(self):
+        self.prepare_all()
+        self.check_unchanged('', 'jira_init\n' + ALL_CALLS)
+
+    def test_direct_calls_preserve_caller_in_strict_mode(self):
+        self.prepare_all()
+        self.check_unchanged('set -euo pipefail', 'jira_init\n' + ALL_CALLS)
+
+    def test_subshell_calls_preserve_caller(self):
+        self.prepare_all()
+        self.check_unchanged('', f'( jira_init\n{ALL_CALLS} )')
+
+    def test_zsh_special_path_is_untouched(self):
+        result = self.run_shell('before=$PATH; jira_init; jira_api_url issue/DEMO-1; [ "$PATH" = "$before" ]')
+        self.assertOk(result)

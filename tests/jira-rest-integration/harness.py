@@ -34,7 +34,9 @@ import urllib.parse
 
 REPO = Path(__file__).resolve().parents[2]
 SKILL = REPO / 'skills' / 'jira-rest-integration'
-HELPER = SKILL / 'references' / 'jira-rest-integration.sh'
+# JIRA_TEST_HELPER permite rodar a suíte contra outra versão do helper e provar
+# que um caso novo falha sem a correção.
+HELPER = Path(os.environ.get('JIRA_TEST_HELPER') or SKILL / 'references' / 'jira-rest-integration.sh')
 SHELLS = {'bash': ['/bin/bash', '--noprofile', '--norc'], 'zsh': ['/bin/zsh', '-f']}
 
 EMAIL = 'pessoa.ficticia@exemplo.test'
