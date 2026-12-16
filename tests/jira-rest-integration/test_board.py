@@ -60,7 +60,7 @@ class Software:
             items = [self.listed(self.issues[k], kind, query) for k in wanted if k in self.issues] if self.visible else []
             items = [i for i in items if i]
             start = int(query.get('nextPageToken', ['0'])[0])
-            end = start + min(self.page, int(query['maxResults'][0]))
+            end = start + min(self.page, int(query.get('maxResults', ['50'])[0]))
             if kind == 'backlog' and end >= len(items):
                 self.lag -= 1
             return 200, {'issues': items[start:end], 'isLast': end >= len(items),

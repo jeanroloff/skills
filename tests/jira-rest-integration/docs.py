@@ -58,6 +58,11 @@ def writers():
         found |= more
 
 
+def cited(text):
+    """Funções do helper citadas em um texto. Um prefixo como jira_* não conta."""
+    return set(re.findall(r'(?<![\w/.-])_?jira_[a-z_]*[a-z](?![\w*])', text))
+
+
 def status(number, name, category):
     return {'id': str(number), 'name': name, 'statusCategory': {'key': category}}
 
@@ -159,6 +164,8 @@ class Tenant(Site):
         if writing:
             self.edits.append(request.json)
             item['fields'].update(request.json.get('fields', {}))
+            for name, changes in request.json.get('update', {}).items():
+                item['fields'][name] = item['fields'].get(name, []) + [c['add'] for c in changes]
             return 204, None, False
         return 200, self.core(item), False
 
