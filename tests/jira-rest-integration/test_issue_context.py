@@ -274,6 +274,13 @@ class Many(Context):
         self.assertOk(result)
         self.assertEqual((self.keys(result.json), result.json['complete']), (['D-1', 'D-2'], True))
 
+    def test_comments_cut_by_the_server_are_signalled(self):
+        self.jira(Issue(1, comments=EMBEDDED + 5), replies=1)
+        self.respond(200, {'comments': [], 'total': EMBEDDED + 5})
+        result = self.run_shell('jira_issues_context D-1')
+        self.assertFailed(result, 14)
+        self.assertEqual((result.json['complete'], result.json['stoppedBy'], result.json['notFound']), (False, 'server', []))
+
     def test_moved_issue_and_other_references(self):
         moved = Issue(1).view({'fields': BASE_FIELDS})
         self.respond(200, {'issues': [moved]})

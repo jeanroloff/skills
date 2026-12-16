@@ -36,10 +36,11 @@
 #   count, pages, limit   itens devolvidos, páginas lidas e limite em vigor
 #   total      só em comentários: quantos existem, segundo o Jira
 # O código 0 significa que veio tudo o que foi pedido: o conjunto inteiro ou o
-# limite que o próprio chamador passou. Em jira_recent_comments, o padrão de 5 também
-# conta como pedido, porque a função é um recorte por definição. O código 14 significa que veio menos: o
-# servidor parou antes, ou foi atingido o limite padrão, que ninguém pediu. Quando
-# uma página falha, nada vai para stdout e o código é o da falha, como nas demais.
+# limite que o próprio chamador passou. Com limite, só complete diz se havia mais. Em
+# jira_recent_comments, o padrão de 5 também conta como pedido, porque a função é um
+# recorte por definição. O código 14 significa que veio menos: o servidor parou antes,
+# ou foi atingido o limite padrão, que ninguém pediu. Quando uma página falha, nada
+# vai para stdout e o código é o da falha, como nas demais.
 # jira_issue_context e jira_issues_context seguem a mesma regra.
 #
 # jira_init e jira_api_url devolvem 1 em falha. jira_curl devolve 1 quando recusa a
@@ -1343,8 +1344,8 @@ jira_issue_context() {
 # O mesmo contexto para até 100 issues, com CHAVES separadas por vírgula ou espaço. Lê
 # tudo em uma busca paginada e só consulta uma issue isolada quando a busca não a trouxe
 # ou não trouxe todos os comentários dela. A saída tem issues, na ordem pedida, e
-# notFound, com as chaves inexistentes ou sem permissão. Com alguma delas, complete é
-# false e o código é 14. requestedKey aparece quando a issue mudou de chave.
+# notFound, com as chaves inexistentes ou sem permissão. Com alguma delas, ou se o Jira
+# cortou os comentários de uma issue, complete é false e o código é 14. requestedKey aparece quando a issue mudou de chave.
 jira_issues_context() {
   local IFS=$' \t\n'
   local _jira_quantity="${2:-5}" _jira_rest="${1:-}"
@@ -1429,8 +1430,9 @@ jira_issues_context() {
       else . + {requestedKey: $key} end] as $contexts |
     [$keys[] as $key | select(all($extra[] | select(.asked == $key); .issue == null)
       and ($issues | asked($key)) == null) | $key] as $missing |
-    {issues: $contexts, notFound: $missing, complete: ($missing == []),
-      stoppedBy: (if $missing == [] then "end" else "server" end), count: ($contexts | length)}' \
+    ($missing == [] and all($contexts[]; .comments.stoppedBy != "server")) as $complete |
+    {issues: $contexts, notFound: $missing, complete: $complete,
+      stoppedBy: (if $complete then "end" else "server" end), count: ($contexts | length)}' \
     "$_jira_found$_jira_extra" -cs --arg keys "$_jira_keys" --arg names "$_jira_names" \
     --argjson quantity "$_jira_quantity" || return $?
   [ "$_jira_partial" -eq 0 ] ||
