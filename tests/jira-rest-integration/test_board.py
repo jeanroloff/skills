@@ -22,8 +22,9 @@ class Software:
         case.receive = self.receive
 
     def add(self, key, place, number=None, status=TODO, shown=None):
-        number = number or len(self.issues) + 1
-        self.issues[key] = {'key': key, 'id': str(1000 + number), 'place': place, 'shown': shown or place, 'status': status}
+        known = self.issues.get(key)
+        number = known['id'] if known else str(1000 + (number or len(self.issues) + 1))
+        self.issues[key] = {'key': key, 'id': number, 'place': place, 'shown': shown or place, 'status': status}
 
     def receive(self, request):
         with self.case.lock:

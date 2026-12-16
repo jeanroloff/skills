@@ -49,7 +49,8 @@
 # vai para stdout e o código é o da falha, como nas demais.
 # jira_issue_context e jira_issues_context seguem a mesma regra.
 #
-# Os fluxos com relatório (jira_advance_issue, jira_move_to_board e os planos) são a exceção à regra "erro = stdout
+# Os fluxos com relatório (jira_advance_issue, jira_move_to_board, jira_move_to_backlog e os
+# planos) são a exceção à regra "erro = stdout
 # vazio": depois da leitura inicial, sempre imprimem um relatório em uma linha JSON, mesmo
 # quando uma etapa falha, porque sem ele não há como retomar. Antes disso, nada foi enviado
 # e stdout fica vazio. O relatório tem:
@@ -2788,21 +2789,22 @@ def overall: . as $all |
 JIRA_JQ
 }
 
-# _jira_move_step DESTINO BOARD REFERÊNCIA RESOLVIDAS [ANTERIORES] [REENVIAR]
+# _jira_move_step DESTINO BOARD REFERÊNCIA RESOLVIDAS [ANTERIORES] [REENVIAR] [SPRINT]
 # Move as issues RESOLVIDAS (saída de _jira_resolve_issues) para board ou backlog, em lotes
 # de até 50, e imprime a etapa move. Só envia as que estão comprovadamente do outro lado.
 # Para no primeiro lote que não for aceito. Depois confere todas de uma vez, por leitura.
-# ANTERIORES é um objeto {id: situação} de uma retomada. Na etapa, lots traz o código de
+# ANTERIORES é um objeto {id: situação} de uma retomada. SPRINT não vazio autoriza tirar a
+# issue de um sprint ativo ou futuro ao devolvê-la ao backlog. Na etapa, lots traz o código de
 # cada lote (null se não foi enviado) e issues, a situação de cada chave.
 _jira_move_step() {
   local IFS=$' \t\n'
   local _jira_target="$1" _jira_board="$2" _jira_ref="$3" _jira_resolved="$4"
-  local _jira_prior="${5:-}" _jira_resend="${6:-}"
+  local _jira_prior="${5:-}" _jira_resend="${6:-}" _jira_sprint="${7:-}"
   local _jira_found _jira_before _jira_ledger _jira_lots _jira_lot _jira_url _jira_payload _jira_body
   local _jira_path _jira_effect _jira_result _jira_after='{"issues":[]}' _jira_extra _jira_state _jira_kind
   local _jira_sent='' _jira_number=0 _jira_code=0 _jira_lot_code _jira_attempts
   [ -n "$_jira_prior" ] || _jira_prior='{}'
-  _jira_path="board/$(_jira_select .id "$_jira_board" -r)/issue" || return $?
+  _jira_path="$_jira_target/$(_jira_select .id "$_jira_board" -r)/issue" || return $?
   _jira_url="$(jira_agile_url "$_jira_path")" || return 10
   _jira_found="$(_jira_select .found "$_jira_resolved" -c)" || return $?
   _jira_before="$(_jira_locate "$_jira_board" "$_jira_found")" || { _jira_unsent $?; return $?; }
@@ -2817,18 +2819,29 @@ _jira_move_step() {
         {state: "failed", code: 16, reason: "project"}
       elif $was == "uncertain" and $resend == "" then {state: "uncertain", code: 12}
       elif ($was == "done" or $was == "skipped") and $resend == "" then {state: "failed", code: 16, reason: "changed"}
-      elif .place == "backlog" then {state: "pending", code: 0}
+      elif $target == "board" and .place == "backlog" then {state: "pending", code: 0}
+      elif $target == "backlog" and (.place == "board" or .place == "sprint") then
+        if .sprint != null and $sprint == "" then {state: "failed", code: 16, reason: "sprintRemoval"}
+        else {state: "pending", code: 0} end
       else {state: "failed", code: 16, reason: (.reason // .place)} end] +
     ($resolved.missing | map({key: ., state: "failed", code: 44}))' \
-    "$_jira_resolved $_jira_before $_jira_ref $_jira_prior" -cs --arg target "$_jira_target" --arg resend "$_jira_resend")" ||
-    return $?
+    "$_jira_resolved $_jira_before $_jira_ref $_jira_prior" -cs --arg target "$_jira_target" \
+    --arg resend "$_jira_resend" --arg sprint "$_jira_sprint")" || return $?
+  if [ "$(_jira_select 'any(.[]; .reason == "sprintRemoval")' "$_jira_ledger")" = true ]; then
+    printf '%s\n' "Há issue em sprint ativo ou futuro, e devolvê-la ao backlog a tira do sprint." \
+      "Se esse efeito foi autorizado, acrescente --allow-sprint-removal." >&2
+  fi
   # shellcheck disable=SC2016 # $ pertence ao jq
   _jira_lots="$(_jira_select 'map(select(.state == "pending") | .key) as $all |
     range(0; $all | length; 50) as $at | $all[$at:$at + 50]' "$_jira_ledger" -c)" || return $?
 
   if [ "${_jira_mode:-}" = plan ]; then
     _jira_kind="$(_jira_select .type "$_jira_board" -r)" || return $?
-    if [ "$_jira_kind" = scrum ]; then
+    if [ "$_jira_target" = backlog ]; then
+      _jira_effect="A issue volta ao backlog do board, o que pode mudar o status dela."
+      [ "$(_jira_select 'any(.[]; .sprint != null and .state != "skipped")' "$_jira_ledger")" != true ] ||
+        _jira_effect="As issues com sprint saem dele, seja ativo ou futuro, e voltam ao backlog."
+    elif [ "$_jira_kind" = scrum ]; then
       _jira_effect="Em um board Scrum, a operação não escolhe sprint: a issue pode continuar fora do sprint ativo."
     else
       _jira_effect="Em um board Kanban com backlog, a issue vai para a primeira coluna, o que pode mudar o status dela."
@@ -2836,7 +2849,7 @@ _jira_move_step() {
     # shellcheck disable=SC2016 # $ pertence ao jq
     _jira_result="$(_jira_select "$(_jira_move_defs)"'.[0] as $issues | .[1:] as $lots | ($issues | overall) +
       {lots: ($lots | to_entries | map({lot: (.key + 1), code: null, issues: .value})), issues: $issues,
-        effects: (if $lots == [] then [] else [$effect] end)}' "$_jira_ledger $_jira_lots" -cs --arg effect "$_jira_effect")" ||
+        effects: (if all($issues[]; .state != "pending" and .reason != "sprintRemoval") then [] else [$effect] end)}' "$_jira_ledger $_jira_lots" -cs --arg effect "$_jira_effect")" ||
       return $?
     _jira_code="$(_jira_select .code "$_jira_result" -r)" || return $?
     _jira_state="$(_jira_select .state "$_jira_result" -r)" || return $?
@@ -2916,15 +2929,23 @@ _jira_move_step() {
 }
 
 # _jira_move_flow DESTINO [--plan] BOARD CHAVES [--resume ARQUIVO] [--resend move]
+#   [--allow-sprint-removal]
 _jira_move_flow() {
   local IFS=$' \t\n'
   local _jira_target="$1" _jira_operation="move-to-$1"
   local _jira_mode=run _jira_ref='' _jira_keys='' _jira_resume='' _jira_resend=''
   local _jira_request_json _jira_evidence='' _jira_prior='' _jira_board _jira_resolved _jira_steps _jira_code=0
+  local _jira_sprint=''
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --plan) _jira_mode=plan; shift; continue ;;
+      --allow-sprint-removal)
+        [ "$_jira_target" = backlog ] || { _jira_local_error "Opção desconhecida: $1."; return 10; }
+        _jira_sprint=allowed
+        shift
+        continue
+        ;;
       --resume) _jira_required "o relatório anterior" "${2:-}" || return 10; _jira_resume="$2" ;;
       --resend)
         [ "${2:-}" = move ] || { _jira_local_error "--resend aceita move."; return 10; }
@@ -2962,7 +2983,7 @@ _jira_move_flow() {
   _jira_board="$(_jira_board_read "$_jira_ref")" || return $?
   _jira_resolved="$(_jira_resolve_issues "$_jira_keys")" || return $?
   _jira_steps="$(_jira_move_step "$_jira_target" "$_jira_board" "$_jira_ref" "$_jira_resolved" "$_jira_prior" \
-    "$_jira_resend")" || _jira_code=$?
+    "$_jira_resend" "$_jira_sprint")" || _jira_code=$?
   # Sem etapa, a leitura inicial falhou e nada foi enviado.
   [ -n "$_jira_steps" ] || return "$_jira_code"
   _jira_report "$_jira_operation" "$_jira_mode" "$_jira_code" "{\"board\":$_jira_board}" "$_jira_request_json" "$_jira_steps"
@@ -2989,4 +3010,16 @@ _jira_move_prior() {
 # o status dela. A posição (rank) não é alterada por esta função.
 jira_move_to_board() {
   _jira_move_flow board "$@"
+}
+
+# jira_move_to_backlog [--plan] BOARD CHAVES [--allow-sprint-removal] [--resume ARQUIVO]
+#   [--resend move]
+# Devolve ao backlog do board issues que estão nele. Argumentos, relatório e conferência são
+# os de jira_move_to_board. Uma issue em sprint ativo ou futuro sai do sprint. Por isso ela
+# fica failed, com reason sprintRemoval, até que --allow-sprint-removal registre essa
+# autorização. Não serve para issues recém-criadas, que já nascem onde o board as coloca.
+# O backlog só lista issues abertas: uma issue concluída pode ser aceita pelo Jira e ainda
+# assim ficar uncertain, porque a leitura não a mostra lá.
+jira_move_to_backlog() {
+  _jira_move_flow backlog "$@"
 }

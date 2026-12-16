@@ -274,6 +274,15 @@ A função elimina chaves repetidas, envia em lotes de até 50 e só move o que 
 
 Avisar o usuário antes de executar: em um board Kanban, a issue vai para a primeira coluna, o que pode mudar o status dela. `previousStatus` guarda o anterior. Em um board Scrum, a operação não escolhe sprint. Não substituir esta operação por uma edição de status ou de rank.
 
+Devolver ao backlog issues que já estão no board, após confirmação do plano:
+
+```bash
+jira_move_to_backlog --plan BOARD_ID "PROJ-123"
+jira_move_to_backlog BOARD_ID "PROJ-123" --allow-sprint-removal
+```
+
+São dois casos diferentes. Para deixar uma issue nova no backlog, basta criá-la e não a mover. Para devolver uma issue existente, usar `jira_move_to_backlog`, que a retira de sprints ativos e futuros. Sem `--allow-sprint-removal`, uma issue em sprint não é enviada e fica com `reason: "sprintRemoval"`. Só acrescentar a opção quando o usuário autorizar esse efeito. Em um board sem sprints, a devolução pode mudar o status. O backlog só lista issues abertas, então uma issue concluída pode ficar `uncertain` mesmo com o envio aceito. O sprint anterior aparece no plano: a função não o restaura depois.
+
 Conferir onde as issues estão, sem alterar nada:
 
 ```bash

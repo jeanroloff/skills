@@ -61,6 +61,7 @@ jira_advance_issue DEMO-1 --to "A fazer" --comment texto
 jira_create_issue_file nova.json; jira_create_issue_file --plan nova.json
 jira_board_places 7 DEMO-1
 jira_move_to_board 7 DEMO-1
+jira_move_to_backlog 7 DEMO-1
 '''
 
 
@@ -86,7 +87,7 @@ class Scope(Case):
                              (200, ISSUE), (200, {'comments': [], 'total': 0}), (201, {'id': '8'}),
                              (201, {'id': '1', 'key': 'DEMO-3'}),
                              (200, {'id': 7, 'type': 'kanban'}), (200, {'issues': [ISSUE]}), (200, {'issues': [ISSUE]}),
-                             (200, {'issues': []}), *MOVE):
+                             (200, {'issues': []}), *MOVE, *MOVE[:4]):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):

@@ -202,3 +202,58 @@ class ToBoard(Move):
         self.jira.answer = lambda r: (500, {}, False) if '/software/' in r.path else answer(r)
         self.assertEqual(self.move('7 D-1', 11).out, '')
         self.assertEqual(self.lots, [])
+
+
+class ToBacklog(Move):
+    function = 'jira_move_to_backlog'
+
+    def test_kanban_issue_returns_to_the_backlog(self):
+        self.jira.add('D-1', 'board')
+        result = self.move('7 D-1,D-2')
+        self.assertEqual((self.writes[0].path, self.lots), ('/rest/agile/1.0/backlog/7/issue', [['D-1']]))
+        self.assertEqual(self.states(result), {'D-1': ('done', 0), 'D-2': ('skipped', 0)})
+        self.assertEqual((result.json['operation'], self.step(result)['issues'][0]['place']), ('move-to-backlog', 'backlog'))
+
+    def test_leaving_a_sprint_needs_authorization(self):
+        self.jira.kind = 'scrum'
+        self.jira.add('D-1', 'board')
+        self.jira.add('D-2', 'future')
+        for mode in ('', '--plan'):
+            result = self.move(f'{mode} 7 D-1,D-2,D-3', 16)
+            self.assertEqual([i.get('reason') for i in self.step(result)['issues']], ['sprintRemoval', 'sprintRemoval', None])
+            self.assertIn('--allow-sprint-removal', result.err)
+        plan = self.move('--plan 7 D-1,D-2 --allow-sprint-removal')
+        self.assertIn('saem dele', self.step(plan)['effects'][0])
+        self.assertEqual(self.step(plan)['issues'][0]['sprint'], {'id': 4, 'name': 'Sprint 4', 'state': 'active'})
+        self.assertEqual(self.lots, [])
+        result = self.move('7 D-1,D-2 --allow-sprint-removal')
+        self.assertEqual((self.lots, set(self.states(result).values())), ([['D-1', 'D-2']], {('done', 0)}))
+
+    def test_authorization_is_only_for_this_operation(self):
+        result = self.run_shell('jira_move_to_board 7 D-1 --allow-sprint-removal')
+        self.assertFailed(result, 10)
+        self.assertEqual(self.requests, [])
+
+    def test_plan_has_no_sprint_warning_without_sprints(self):
+        self.jira.add('D-1', 'board')
+        self.assertIn('pode mudar o status', self.step(self.move('--plan 7 D-1'))['effects'][0])
+        self.assertEqual(self.step(self.move('--plan 7 D-2'))['effects'], [])
+
+    def test_issue_outside_the_board_is_not_eligible(self):
+        self.jira.add('D-4', 'none')
+        result = self.move('7 D-4', 16)
+        self.assertEqual((self.states(result), self.lots), ({'D-4': ('failed', 16)}, []))
+
+    def test_lots_and_resume(self):
+        self.jira = Software(self)
+        for number in range(1, 52):
+            self.jira.add(f'D-{number}', 'board', number)
+        self.jira.fail = [(204, None, None, False), (200, [], None, True)]
+        keys = ','.join(numbered(51))
+        first = self.move(f'7 {keys}', 12)
+        self.assertEqual(([len(lot) for lot in self.lots], self.states(first)['D-51']), ([50, 1], ('uncertain', 12)))
+        self.requests.clear()
+        self.assertEqual(self.states(self.resume(first.out, f'7 {keys}', code=12))['D-51'], ('uncertain', 12))
+        self.assertEqual(self.lots, [])
+        self.assertEqual(self.resume(first.out, f'7 {keys} --resend move').json['outcome'], 'completed')
+        self.assertEqual(self.lots, [['D-51']])
