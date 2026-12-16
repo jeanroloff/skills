@@ -1,5 +1,8 @@
 """Leitura da documentação da skill e Jira fictício em que os exemplos dela são executados."""
+import json
 import re
+import shutil
+import subprocess
 
 import harness
 from test_comment_recovery import comment
@@ -7,6 +10,8 @@ from test_create_flow import ME, Site
 
 REFERENCES = harness.SKILL / 'references'
 GUIDE = harness.SKILL / 'SKILL.md'
+README = harness.REPO / 'README.md'
+AGENT = harness.SKILL / 'agents' / 'openai.yaml'
 GUIDES = [GUIDE, *sorted(REFERENCES.glob('*.md'))]
 # Endereço usado nos exemplos. Na execução, dá lugar ao do simulador.
 SITE = 'https://empresa.atlassian.net'
@@ -36,9 +41,15 @@ def fences(path, language=None):
     return [f for f in found if language in (None, f.language)]
 
 
-def prose(path):
-    """Texto do guia sem os blocos de código."""
-    return re.sub(r'(?ms)^```.*?^```$', '', path.read_text(encoding='utf-8'))
+def yaml(text):
+    """YAML como dados, ou None se não houver Ruby, que o macOS traz com um leitor de YAML."""
+    ruby = shutil.which('ruby')
+    if not ruby:
+        return None
+    done = subprocess.run([ruby, '-ryaml', '-rjson', '-e', 'puts JSON.dump(YAML.safe_load(STDIN.read))'],
+                          input=text.encode(), capture_output=True)
+    assert done.returncode == 0, done.stderr.decode()
+    return json.loads(done.stdout)
 
 
 def functions():

@@ -1,6 +1,6 @@
 ---
 name: jira-rest-integration
-description: Integração com Jira Cloud usando REST API v3 e Jira Software Agile REST API v1 para operações de board. Use quando precisar consultar ou alterar issues, pesquisar por JQL, ou mover issues entre backlog e board. A skill carrega credenciais somente do arquivo .jira-integration na raiz do projeto e só altera o Jira com autorização explícita do usuário.
+description: Consulta e altera issues do Jira Cloud pelas APIs REST oficiais (core v3, Agile e Software). Use quando precisar ler, buscar por JQL, criar, editar, atribuir, comentar, vincular ou transicionar issues, ler comentários e anexos de um ticket, atualizar uma issue a partir de um PR, ou mover issues entre backlog e board. Carrega credenciais somente do arquivo .jira-integration na raiz do projeto e só altera o Jira com autorização explícita do usuário.
 ---
 
 # Jira REST Integration
@@ -198,3 +198,4 @@ Leia só a que a tarefa pedir:
 | [adf.md](references/adf.md) | Descrição com listas, links, menções ou código |
 | [pr-workflow.md](references/pr-workflow.md) | Trabalhar em um ticket do início ao PR: análise, comentários e entrega |
 | [configuration.md](references/configuration.md) | Erro em `.jira-integration`, chamada manual com `jira_curl`, proxy, tempo ou limite de requisições |
+| [migration.md](references/migration.md) | Script ou comando escrito para uma versão anterior do helper deixou de funcionar |

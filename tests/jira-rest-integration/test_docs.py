@@ -1,13 +1,12 @@
 """A documentação confere com o helper, e os exemplos dela funcionam."""
 import json
 import re
-import shutil
 import subprocess
 import unittest
 
 import harness
-from docs import (GUIDE, GUIDES, NEW_ISSUE, REFERENCES, SITE, Tenant, cited, fences, functions,
-                  writers)
+from docs import (AGENT, GUIDE, GUIDES, NEW_ISSUE, README, REFERENCES, SITE, Tenant, cited, fences, functions,
+                  writers, yaml)
 
 
 class Examples(harness.Case):
@@ -28,6 +27,11 @@ class Examples(harness.Case):
                 with self.subTest(str(fence)):
                     self.jira = Tenant(self)
                     self.assertOk(self.run_example(fence.text))
+
+    def test_readme_example_runs(self):
+        example, = [f for f in fences(README, 'bash') if 'jira_init' in f.text]
+        self.assertOk(self.run_example(example.text))
+        self.assertEqual(self.writes, [])
 
     # Requisições de escrita que cada exemplo do guia principal precisa fazer, na ordem.
     ISSUE, BOARD = '/rest/api/3/issue', '/rest/agile/1.0'
@@ -68,27 +72,25 @@ class Text(unittest.TestCase):
                     self.assertEqual((done.returncode, done.stderr), (0, b''), f'{shell} {fence}')
 
     def test_data_examples_are_valid(self):
-        ruby = shutil.which('ruby')
         for path in GUIDES:
             for fence in fences(path, 'json'):
                 with self.subTest(str(fence)):
                     json.loads(fence.text)
-            for fence in fences(path, 'yaml') if ruby else []:
-                done = subprocess.run([ruby, '-ryaml', '-e', 'YAML.safe_load(STDIN.read)'], input=fence.text.encode(),
-                                      capture_output=True)
-                self.assertEqual(done.returncode, 0, f'{fence}: {done.stderr.decode()}')
+            for fence in fences(path, 'yaml'):
+                with self.subTest(str(fence)):
+                    yaml(fence.text)
 
     def test_links_lead_to_files(self):
-        for path in GUIDES:
+        for path in (README, *GUIDES):
             for target in re.findall(r'\]\(([^)]+)\)', path.read_text(encoding='utf-8')):
                 if not target.startswith('https://'):
-                    self.assertTrue((path.parent / target.split('#')[0]).is_file(), f'{path.name}: {target}')
+                    self.assertTrue((path.parent / target.split('#')[0]).exists(), f'{path.name}: {target}')
 
 
 class Guide(unittest.TestCase):
     def test_cited_functions_exist(self):
         known = set(functions())
-        for path in GUIDES:
+        for path in (README, AGENT, *GUIDES):
             self.assertEqual(cited(path.read_text(encoding='utf-8')) - known, set(), path.name)
 
     def test_exit_codes_are_those_of_the_helper(self):
@@ -112,6 +114,46 @@ class Guide(unittest.TestCase):
             self.assertEqual(set(re.findall(r'[\w-]+\.atlassian\.net', text)) - {'empresa.atlassian.net'}, set(), path.name)
             self.assertEqual(set(re.findall(r'[\w.]+@[\w.]+\w', text)) - {'email@empresa.com'}, set(), path.name)
             self.assertNotRegex(text, r'/Users/|/home/|github\.com/(?!org/repo/)')
+
+
+class Distribution(unittest.TestCase):
+    """Nome, descrição e cobertura são os mesmos em todos os pontos de entrada."""
+
+    def test_frontmatter(self):
+        head = re.match(r'---\n(.*?)\n---\n\n# ', GUIDE.read_text(encoding='utf-8'), re.S).group(1)
+        # Só pares chave: valor em uma linha, sem nada que mude de sentido em YAML.
+        pairs = dict(line.split(': ', 1) for line in head.split('\n'))
+        self.assertEqual(list(pairs), ['name', 'description'])
+        self.assertEqual(pairs['name'], harness.SKILL.name)
+        self.assertNotRegex(pairs['description'], r': | #|[<>]|^["\'\[{&*!|>%@`]')
+        self.assertLessEqual(len(pairs['description']), 1024)
+        self.assertIn(yaml(head), (pairs, None))
+
+    def test_agent_interface(self):
+        data = yaml(AGENT.read_text(encoding='utf-8'))
+        if data is None:
+            self.skipTest('Ruby não instalado')
+        interface = data['interface']
+        self.assertEqual((list(data), sorted(interface)),
+                         (['interface'], ['default_prompt', 'display_name', 'short_description']))
+        self.assertIn(f'${harness.SKILL.name}', interface['default_prompt'])
+        self.assertTrue(25 <= len(interface['short_description']) <= 64)
+
+    def test_same_coverage_everywhere(self):
+        texts = {p.name: p.read_text(encoding='utf-8') for p in (README, AGENT, GUIDE, REFERENCES / 'configuration.md')}
+        texts['helper'] = harness.HELPER.read_text(encoding='utf-8').split('\nunset ')[0]
+        for name in ('README.md', 'configuration.md', 'helper'):
+            for api in ('/rest/api/3', '/rest/agile/1.0', '/rest/software/1.0'):
+                self.assertIn(api, texts[name], name)
+        for name in ('README.md', 'openai.yaml', 'SKILL.md', 'helper'):
+            for word in ('Jira Cloud', 'board', 'backlog', '.jira-integration'):
+                self.assertIn(word, texts[name], name)
+
+    def test_operational_settings_match_the_helper(self):
+        helper = harness.HELPER.read_text(encoding='utf-8')
+        table = (REFERENCES / 'configuration.md').read_text(encoding='utf-8')
+        self.assertEqual(dict(re.findall(r'(?m)^\| `(JIRA_\w+)` \| (\d+) \|', table)),
+                         dict(re.findall(r'_jira_setting (JIRA_\w+) (\d+) ', helper)))
 
 
 class Authorization(unittest.TestCase):

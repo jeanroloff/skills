@@ -1,9 +1,7 @@
 """Cenários de .jira-memories que o helper confere. O que só o agente interpreta está em references/memory.md."""
 import json
-import shutil
-import subprocess
 
-from docs import NEW_ISSUE, REFERENCES, REVIEW, SITE, TODO, Tenant, fences
+from docs import NEW_ISSUE, REFERENCES, REVIEW, SITE, TODO, Tenant, fences, yaml
 from harness import Case
 
 
@@ -12,13 +10,9 @@ class Memory(Case):
 
     def setUp(self):
         super().setUp()
-        ruby = shutil.which('ruby')
-        if not ruby:
+        self.memory = yaml(fences(REFERENCES / 'memory.md', 'yaml')[0].text.replace(SITE, self.url))
+        if self.memory is None:
             self.skipTest('Ruby não instalado: o exemplo em YAML não pode ser lido')
-        text = fences(REFERENCES / 'memory.md', 'yaml')[0].text.replace(SITE, self.url)
-        done = subprocess.run([ruby, '-ryaml', '-rjson', '-e', 'puts JSON.dump(YAML.safe_load(STDIN.read))'],
-                              input=text.encode(), capture_output=True, check=True)
-        self.memory = json.loads(done.stdout)
         self.jira = Tenant(self)
         (self.project / 'nova-issue.json').write_text(json.dumps(NEW_ISSUE))
 

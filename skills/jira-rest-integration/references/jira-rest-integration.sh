@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 
-# Helper functions for Jira Cloud REST API v3.
-# Usage from a project directory:
-#   source /path/to/references/jira-rest-integration.sh
+# Funções de shell para o Jira Cloud, para carregar com source em Bash 3.2 ou superior e Zsh.
+# Dependências: curl, jq 1.6 ou superior, git e awk. APIs usadas:
+#   /rest/api/3         core: issues, busca, comentários, transições, campos e vínculos
+#   /rest/agile/1.0     Jira Software: dados do board e movimentação entre backlog e board
+#   /rest/software/1.0  Jira Software: leitura das issues do board e do backlog
+# Não usa endpoints internos e não atende Jira Server nem Data Center.
+#
+# Uso, a partir do diretório do projeto que tem o arquivo .jira-integration:
+#   source /caminho/references/jira-rest-integration.sh
 #   jira_init
-#   jira_get_issue PROJ-123
+#   jira_issue_context PROJ-123
+#
+# As funções não pedem confirmação antes de escrever. Quem chama decide, e --plan mostra
+# antes o que os fluxos fariam. O guia de uso está em SKILL.md e nos arquivos desta pasta.
 #
 # Variáveis temporárias são locais e usam o prefixo _jira_, porque o Zsh reserva
 # nomes como path e status. Só JIRA_URL, JIRA_EMAIL e JIRA_API_TOKEN são publicadas.
