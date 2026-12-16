@@ -36,7 +36,8 @@
 # jira_curl não tem limite total, para não cortar downloads longos. Opções de tempo
 # passadas a ele prevalecem sobre estes valores. Ele nunca repete por conta própria.
 #
-# A barra em \jq ignora aliases interativos, como jq='jq -C'.
+# A barra em \jq ignora aliases interativos, como jq='jq -C'. Funções com case
+# fixam um IFS local: o Bash 3.2 erra padrões que contêm caracteres do IFS do chamador.
 
 unset _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
 
@@ -146,6 +147,7 @@ jira_gitignore_covers_config() {
 
 # Só orienta. Nunca altera o .gitignore, o índice do Git ou o arquivo privado.
 jira_warn_if_config_not_ignored() {
+  local IFS=$' \t\n'
   case "$(_jira_config_git_state)" in
     ignored) ;;
     missing)
@@ -254,6 +256,7 @@ jira_require_init() {
 # Imprime a origem normalizada (https://host[:porta]) ou falha. Endereço sem
 # esquema, com http, com usuário ou com barra invertida não tem origem válida.
 _jira_url_origin() {
+  local IFS=$' \t\n'
   local _jira_authority
   case "$1" in
     [Hh][Tt][Tt][Pp][Ss]://*) ;;
@@ -276,6 +279,7 @@ _jira_url_origin() {
 # Ficam de fora as opções que trocam ou expõem a credencial (-u, -K, -n, -v,
 # --trace, --location-trusted, --next) e as que enfraquecem o TLS (-k).
 _jira_curl_check_args() {
+  local IFS=$' \t\n'
   local _jira_origin _jira_arg _jira_flags _jira_flag _jira_target _jira_refused
   local _jira_targets=0
   # Com nocasematch, o case do Bash confundiria -n com -N e -a com -A.
@@ -371,6 +375,7 @@ _jira_curl_credentials() {
 
 # _jira_setting NOME PADRÃO VALOR
 _jira_setting() {
+  local IFS=$' \t\n'
   case "$3" in
     '') printf '%s\n' "$2" ;;
     *[!0-9]* | 0* | ???????*)
@@ -406,6 +411,7 @@ JIRA_CURL_CONFIG
 # No caminho, só são codificados os caracteres que nunca são válidos em uma URL,
 # então sequências %XX, ? e & já presentes são mantidas.
 _jira_build_url() {
+  local IFS=$' \t\n'
   local _jira_base="$JIRA_URL"
   local _jira_prefix="${1:-}"
   local _jira_path="${2:-}"
@@ -457,6 +463,7 @@ jira_api_url() {
 
 # Código de retorno de um status HTTP de erro. Ver a tabela no início do arquivo.
 _jira_http_exit() {
+  local IFS=$' \t\n'
   case "$1" in
     3[0-9][0-9]) return 30 ;;
     4[0-5][0-9]) return $(($1 - 360)) ;;
@@ -501,6 +508,7 @@ _jira_error_detail() {
 # saldo. Falha se Retry-After for ausente, inválido ou maior que o saldo, ou se o
 # saldo tiver acabado.
 _jira_retry_wait() {
+  local IFS=$' \t\n'
   local _jira_wait=2 _jira_step=1
   case "$1" in
     '' | *[!0-9]* | 0?* | ???????*) return 1 ;;
@@ -527,6 +535,7 @@ _jira_retry_wait() {
 #   ESPERADO  empty: sucesso sem corpo (um corpo JSON também é aceito e impresso)
 #             ou expressão jq que precisa ser verdadeira para o corpo recebido
 _jira_request() {
+  local IFS=$' \t\n'
   local _jira_class="$1" _jira_expected="$2" _jira_method="$3" _jira_url="$4"
   local _jira_body="${5:-}"
   local _jira_output _jira_status _jira_started _jira_retry_after _jira_detail
@@ -649,6 +658,7 @@ _jira_local_error() {
 
 # _jira_required NOME VALOR
 _jira_required() {
+  local IFS=$' \t\n'
   case "$2" in
     *[![:space:]]*) return 0 ;;
   esac
@@ -657,6 +667,7 @@ _jira_required() {
 
 # Chave (PROJ-123) ou ID numérico. O valor entra no caminho da URL.
 _jira_issue_ref() {
+  local IFS=$' \t\n'
   case "$1" in
     '' | *[![:alnum:]_-]*) _jira_local_error "Chave ou ID de issue inválido." ;;
   esac
@@ -676,6 +687,7 @@ _jira_payload_check() {
 # ler da entrada padrão. O conteúdo é enviado como está, sem ser reescrito, o que
 # preserva documentos ADF com listas, links, menções e blocos de código.
 _jira_payload_file() {
+  local IFS=$' \t\n'
   local _jira_file="$1" _jira_payload _jira_problem
   if [ "$_jira_file" != - ]; then
     [ -e "$_jira_file" ] || { _jira_local_error "Arquivo de payload não encontrado: $_jira_file."; return 10; }
@@ -766,6 +778,7 @@ jira_issue_summary() {
 }
 
 jira_search() {
+  local IFS=$' \t\n'
   local _jira_jql="${1:-}"
   local _jira_max_results="${2:-20}"
   local _jira_url
@@ -822,6 +835,7 @@ jira_transition_names() {
 }
 
 jira_transition_issue() {
+  local IFS=$' \t\n'
   local _jira_issue_key="${1:-}"
   local _jira_transition_id="${2:-}"
   local _jira_url _jira_payload

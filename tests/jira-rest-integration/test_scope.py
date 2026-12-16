@@ -83,3 +83,29 @@ class Scope(Case):
     def test_zsh_special_path_is_untouched(self):
         result = self.run_shell('before=$PATH; jira_init; jira_api_url issue/DEMO-1; [ "$PATH" = "$before" ]')
         self.assertOk(result)
+
+
+class CallerOptions(Case):
+    """O helper funciona sob opções que o chamador pode ter ligado, sem alterá-las."""
+
+    FLOW = ('jira_init && jira_issue_summary DEMO-1 >/dev/null && jira_add_comment DEMO-1 "a b\n\nc" >/dev/null && '
+            'jira_edit_issue_file DEMO-1 payload.json && jira_curl -sSfL -o /dev/null "$(jira_api_url field a=b)"')
+    SETUPS = {
+        'bash': ('set -o posix', 'set -euo pipefail', 'set -f', 'set -C', 'IFS=/:-', 'shopt -s nullglob extglob',
+                 'shopt -s failglob', 'set -a'),
+        'zsh': ('setopt sh_word_split ksh_arrays', 'setopt extended_glob glob_subst null_glob', 'emulate sh',
+                'emulate ksh', 'setopt err_return no_unset', 'setopt no_clobber no_multios octal_zeroes', 'IFS=/:-',
+                'setopt posix_builtins posix_identifiers ksh_glob', 'setopt all_export warn_create_global'),
+    }
+
+    def test_flow_under_caller_options(self):
+        (self.project / 'payload.json').write_text('{"fields":{"summary":"novo"}}')
+        for setup in self.SETUPS[self.shell]:
+            self.requests.clear()
+            for status, body in ((200, ISSUE), (201, {'id': '1'}), (204, None), (200, [])):
+                self.respond(status, body)
+            result = self.run_shell(f'{setup}\nsource "$HELPER"\n{self.FLOW}', source=False)
+            self.assertEqual((result.code, result.err), (0, ''), setup)
+            self.assertEqual(len(self.requests), 4, setup)
+            self.assertEqual(len(self.requests[1].json['body']['content']), 2, setup)
+            self.assertEqual(self.requests[3].query, {'a': 'b'}, setup)
