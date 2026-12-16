@@ -17,7 +17,8 @@
 # Em erro, stdout fica vazio e o diagnóstico vai para stderr:
 #   0        sucesso
 #   10       falha local: configuração, argumento, payload ou jq. Nada foi enviado
-#   11       falha de transporte sem efeito no Jira: nada foi enviado, ou era leitura
+#   11       falha de transporte sem efeito no Jira: nada foi enviado, ou era leitura.
+#            Também quando um 5xx impede a leitura que precede uma escrita
 #   12       resultado desconhecido: a escrita pode ter sido aplicada. Não repetir
 #            sem antes conferir no Jira
 #   13       leitura respondida com sucesso HTTP, mas corpo inesperado
@@ -47,6 +48,27 @@
 # ou foi atingido o limite padrão, que ninguém pediu. Quando uma página falha, nada
 # vai para stdout e o código é o da falha, como nas demais.
 # jira_issue_context e jira_issues_context seguem a mesma regra.
+#
+# Fluxos com mais de uma etapa (jira_advance_issue) são a exceção à regra "erro = stdout
+# vazio": depois da leitura inicial, sempre imprimem um relatório em uma linha JSON, mesmo
+# quando uma etapa falha, porque sem ele não há como retomar. Antes disso, nada foi enviado
+# e stdout fica vazio. O relatório tem:
+#   format     jira-rest-integration/1
+#   operation, mode (plan ou run), site, target e request (o pedido, sem textos privados)
+#   outcome    planned, completed, blocked, failed ou uncertain
+#   code       0, ou o código da primeira etapa que não terminou. É o código de saída
+#   steps      uma entrada por etapa pedida, com step, state, code e detalhes:
+#                pending    não executada      skipped  desnecessária, nada foi enviado
+#                done       aplicada e conferida
+#                failed     recusada ou impedida, sem efeito
+#                uncertain  pode ter sido aplicada, e a conferência não resolveu a dúvida
+# --plan mostra o mesmo relatório do que seria feito. Só lê: toda escrita é recusada na
+# camada de requisição. A execução para na primeira etapa que falha.
+# --resume ARQUIVO (ou - para stdin) retoma a partir do relatório anterior, repetindo os
+# mesmos argumentos. Ele é entrada não confiável: precisa ser do mesmo site, alvo e pedido,
+# não acrescenta ações, e o estado real é sempre relido. Uma etapa uncertain que a leitura
+# não esclarece continua uncertain. Só --resend ETAPA, uma decisão de quem chama, permite
+# novo envio dela. Use sempre o relatório mais recente.
 #
 # jira_init e jira_api_url devolvem 1 em falha. jira_curl devolve 1 quando recusa a
 # chamada antes do envio e, fora isso, o código do próprio curl.
@@ -575,6 +597,11 @@ _jira_request() {
       return 10
       ;;
   esac
+  # _jira_mode é local dos fluxos e vale aqui por escopo dinâmico. Um plano só lê.
+  if [ "${_jira_mode:-}" = plan ] && [ "$_jira_class" != read ]; then
+    _jira_local_error "Escrita recusada: este é um plano."
+    return 10
+  fi
   # Quem passa o quinto argumento pretende enviar um corpo: vazio é erro local.
   if [ "$#" -ge 5 ] && [ -z "$_jira_body" ]; then
     _jira_local_error "O corpo da requisição está vazio."
@@ -1614,13 +1641,13 @@ jira_add_comment() {
 }
 
 # _jira_step ETAPA SITUAÇÃO CÓDIGO [EXTRAS]
-# Resultado de uma etapa em uma linha JSON. EXTRAS é um objeto JSON cujos campos são
-# acrescentados. Só usa printf: o resultado de uma escrita sai mesmo que o jq falhe.
-#   pending  ainda não executada      skipped  desnecessária, nada foi enviado
-#   done     aplicada e conferida     failed   recusada ou impedida, sem efeito
-#   uncertain  pode ter sido aplicada, e a conferência não resolveu a dúvida
+# Resultado de uma etapa em uma linha JSON, com as situações descritas no início do
+# arquivo. EXTRAS é um objeto JSON cujos campos são acrescentados. Só usa printf: o
+# resultado de uma escrita sai mesmo que o jq falhe.
 _jira_step() {
-  local _jira_extra="${4:-}"
+  local _jira_extra="${4:-}" _jira_newline='
+'
+  _jira_extra="${_jira_extra//"$_jira_newline"/ }"
   _jira_extra="${_jira_extra#\{}"
   _jira_extra="${_jira_extra%\}}"
   printf '{"step":"%s","state":"%s","code":%s%s}\n' "$1" "$2" "$3" "${_jira_extra:+,$_jira_extra}"
@@ -1648,10 +1675,115 @@ _jira_account_id() {
   fi
 }
 
-# _jira_assign_step ACCOUNT_ID ESTADO
+# _jira_unsent CÓDIGO
+# Código de uma leitura que falhou antes da escrita. Um 5xx nela não deixa dúvida sobre a
+# escrita, que nem saiu: vira 11, para não ser confundido com resultado incerto.
+_jira_unsent() {
+  ! _jira_exit_is_uncertain "$1" || return 11
+  return "$1"
+}
+
+# _jira_failed_step ETAPA CÓDIGO [EXTRAS]
+_jira_failed_step() {
+  if _jira_exit_is_uncertain "$2"; then
+    _jira_step "$1" uncertain "$2" "${3:-}"
+  else
+    _jira_step "$1" failed "$2" "${3:-}"
+  fi
+}
+
+# _jira_report OPERAÇÃO MODO CÓDIGO ALVO PEDIDO ETAPAS
+# Relatório de um fluxo. ALVO e PEDIDO são objetos JSON e ETAPAS, linhas de _jira_step.
+# Também só usa printf.
+_jira_report() {
+  local _jira_outcome=failed _jira_steps _jira_newline='
+'
+  _jira_steps="${6%"$_jira_newline"}"
+  _jira_steps="${_jira_steps//"$_jira_newline"/,}"
+  if [ "$3" -eq 0 ]; then
+    _jira_outcome=completed
+    [ "$2" != plan ] || _jira_outcome=planned
+  elif [ "$3" -eq 16 ]; then
+    _jira_outcome=blocked
+  elif _jira_exit_is_uncertain "$3"; then
+    _jira_outcome=uncertain
+  fi
+  printf '{"format":"jira-rest-integration/1","operation":"%s","mode":"%s","site":"%s","outcome":"%s","code":%s,' \
+    "$1" "$2" "$JIRA_URL" "$_jira_outcome" "$3"
+  printf '"target":%s,"request":%s,"steps":[%s]}\n' "$4" "$5" "$_jira_steps"
+  return "$3"
+}
+
+# _jira_digest TEXTO
+# Identifica um texto sem guardá-lo, para reconhecer o mesmo pedido em uma retomada.
+_jira_digest() {
+  local _jira_sum _jira_size _jira_rest
+  IFS=' ' read -r _jira_sum _jira_size _jira_rest <<JIRA_VALUE
+$(printf '%s' "$1" | cksum)
+JIRA_VALUE
+  [ -n "$_jira_size" ] || return 10
+  printf '%s-%s\n' "$_jira_sum" "$_jira_size"
+}
+
+# _jira_evidence ARQUIVO OPERAÇÃO PEDIDO
+# Lê o relatório de uma execução anterior e confere se ele é do mesmo site e pedido. O
+# alvo é conferido depois, contra o estado lido do Jira. Imprime só o alvo e as etapas.
+_jira_evidence() {
+  local _jira_text _jira_evidence _jira_site
+  [ "$1" = - ] || [ -f "$1" ] || [ -p "$1" ] || { _jira_local_error "Relatório anterior não encontrado: $1."; return 10; }
+  _jira_text="$(cat -- "$1")" || { _jira_local_error "Não foi possível ler o relatório anterior."; return 10; }
+  _jira_evidence="$(\jq -cs 'if length == 1 and (.[0] | type == "object" and .format == "jira-rest-integration/1" and
+      .mode == "run" and (.site | type == "string") and (.target | type == "object") and (.request | type == "object") and
+      (.steps | type == "array") and all(.steps[]; type == "object" and (.step | type == "string") and
+        (.state | IN("pending", "skipped", "done", "failed", "uncertain"))) and
+      (.steps | map(.step) | length == (unique | length)))
+    then .[0] else error("formato") end' <<<"$_jira_text" 2>/dev/null)" || {
+    _jira_local_error "O arquivo de retomada não é o relatório de uma execução anterior."
+    return 10
+  }
+  _jira_site="$(_jira_select .site "$_jira_evidence" -r)" || return 10
+  _jira_same_site "$_jira_site" || { _jira_local_error "O relatório anterior é de outro site."; return 10; }
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  [ "$(_jira_select '.operation == $operation and .request == $request' "$_jira_evidence" \
+    --arg operation "$2" --argjson request "$3")" = true ] || {
+    _jira_local_error "O relatório anterior é de outro pedido. Retome com os mesmos argumentos."
+    return 10
+  }
+  _jira_select '{target, steps}' "$_jira_evidence" -c
+}
+
+# _jira_prior ETAPA EVIDÊNCIA [FILTRO]
+# Situação da etapa na execução anterior, ou vazio se não houver EVIDÊNCIA. Uma etapa que
+# falta nela conta como pending. FILTRO extrai outro valor da etapa.
+_jira_prior() {
+  [ -n "$2" ] || return 0
+  _jira_select "[.steps[] | select(.step == \$step)][0] | ${3:-.state // \"pending\"} // empty" "$2" -r --arg step "$1"
+}
+
+# _jira_may_send ETAPA SITUAÇÃO_ANTERIOR REENVIAR
+# Decide se uma etapa que não está no resultado pedido pode ser enviada em uma retomada.
+_jira_may_send() {
+  local IFS=$' \t\n'
+  case " $3 " in
+    *" $1 "*) return 0 ;;
+  esac
+  case "$2" in
+    uncertain)
+      printf '%s\n' "A etapa $1 ficou sem resposta conclusiva, e o resultado não aparece no Jira." \
+        "Ela não foi reenviada. Confira e, se for o caso, autorize com --resend $1." >&2
+      return 12
+      ;;
+    'done' | skipped)
+      _jira_blocked "A etapa $1 estava concluída, mas o Jira mostra outro resultado agora. Nada foi refeito."
+      ;;
+  esac
+}
+
+# _jira_assign_step ACCOUNT_ID ESTADO [ANTERIOR] [REENVIAR]
 # Atribui a issue de ESTADO (saída de jira_issue_state) e imprime a etapa. O estado é
 # relido depois do envio. Se o envio terminou sem resposta conclusiva, a releitura pode
-# comprovar a atribuição, mas nunca leva a um novo envio.
+# comprovar a atribuição, mas nunca leva a um novo envio. ANTERIOR e REENVIAR vêm de uma
+# retomada (ver _jira_may_send). Em um plano, imprime a etapa pendente.
 _jira_assign_step() {
   local _jira_account="$1" _jira_state="$2"
   local _jira_key _jira_current _jira_extra _jira_url _jira_payload _jira_code=0
@@ -1662,6 +1794,11 @@ _jira_assign_step() {
     "$_jira_state" -c --arg account "$_jira_account")" || return $?
   if [ "$_jira_current" = "$_jira_account" ]; then
     _jira_step assign skipped 0 "$_jira_extra"
+    return 0
+  fi
+  _jira_may_send assign "${3:-}" "${4:-}" || return $?
+  if [ "${_jira_mode:-}" = plan ]; then
+    _jira_step assign pending 0 "$_jira_extra"
     return 0
   fi
   _jira_url="$(jira_api_url "issue/$_jira_key/assignee")" || return 10
@@ -1822,7 +1959,7 @@ _jira_transition_pick() {
 
   _jira_missing="$(_jira_select '.missing | join(",")' "$_jira_pick" -r)" || return $?
   if [ -n "$_jira_missing" ]; then
-    _jira_issue="$(jira_issue_state "$(_jira_select .key "$1" -r)" "$_jira_missing")" || return $?
+    _jira_issue="$(jira_issue_state "$(_jira_select .key "$1" -r)" "$_jira_missing")" || { _jira_unsent $?; return $?; }
     # shellcheck disable=SC2016 # $ pertence ao jq
     _jira_missing="$(_jira_select '(.[0].fields // {}) as $now | .[1].picked.id as $id | .[1].missing as $missing |
       [.[2].transitions[] | select(.id == $id) | .fields[] | select(.id as $field | $missing | index($field)) |
@@ -1835,10 +1972,11 @@ _jira_transition_pick() {
   _jira_select .picked "$_jira_pick" -c
 }
 
-# _jira_transition_step DESTINO ESCOLHIDA CONHECIDA CAMPOS ESTADO
+# _jira_transition_step DESTINO ESCOLHIDA CONHECIDA CAMPOS ESTADO [ANTERIOR] [REENVIAR]
 # Leva a issue de ESTADO (saída de jira_issue_state) ao status DESTINO e imprime a etapa.
 # O segundo envio só existe para um ID de memória que o Jira recusou com 400 e que a lista
-# atual comprova não estar mais disponível, com a issue ainda no mesmo estado.
+# atual comprova não estar mais disponível, com a issue ainda no mesmo estado. Um plano
+# confere o ID de memória na lista e imprime a etapa pendente.
 _jira_transition_step() {
   local _jira_target="$1" _jira_chosen="$2" _jira_known="$3" _jira_fields="$4" _jira_state="$5"
   local _jira_key _jira_reached _jira_options='' _jira_after _jira_id='' _jira_source=listing _jira_code=0
@@ -1847,14 +1985,39 @@ _jira_transition_step() {
   local _jira_is_there='.status | refers($target)'
   _jira_key="$(_jira_select .key "$_jira_state" -r)" || return $?
   _jira_reached="$(_jira_select "$_jira_is_there" "$_jira_state" --arg target "$_jira_target")" || return $?
+  [ "$_jira_reached" = true ] || _jira_may_send transition "${6:-}" "${7:-}" || return $?
   if [ "$_jira_reached" != true ] && [ -z "$_jira_chosen" ] && [ -n "$_jira_known" ]; then
     _jira_id="$(_jira_known_fits "$_jira_known" "$_jira_state" "$_jira_target")" || return $?
     [ -z "$_jira_id" ] || { _jira_source=memory; _jira_picked="{\"id\":\"$_jira_id\"}"; }
   fi
+  if [ "$_jira_reached" != true ] && [ "${_jira_mode:-}" = plan ]; then
+    _jira_options="$(jira_transition_options "$_jira_key" fields)" || { _jira_unsent $?; return $?; }
+    if [ -n "$_jira_id" ]; then
+      # shellcheck disable=SC2016 # $ pertence ao jq
+      if [ "$(_jira_select 'any(.transitions[]; .id == $id and (.to | refers($target)))' "$_jira_options" \
+        --arg id "$_jira_id" --arg target "$_jira_target")" = true ]; then
+        _jira_chosen="$_jira_id"
+      else
+        printf '%s\n' "O ID de transição $_jira_id, da memória, está obsoleto." >&2
+        _jira_source=listing
+      fi
+    fi
+    _jira_picked="$(_jira_transition_pick "$_jira_state" "$_jira_options" "$_jira_target" "$_jira_chosen" \
+      "$_jira_fields")" || return $?
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_extra="$(_jira_select '{key: .[0].key, from: (.[0].status | {id, name}), to: .[1].to,
+      transition: (.[1] | {id, name}), source: $source}' "$_jira_state $_jira_picked" -cs --arg source "$_jira_source")" ||
+      return $?
+    _jira_step transition pending 0 "$_jira_extra"
+    return 0
+  fi
 
   while [ "$_jira_reached" != true ]; do
     if [ -z "$_jira_id" ]; then
-      [ -n "$_jira_options" ] || _jira_options="$(jira_transition_options "$_jira_key" fields)" || return $?
+      [ -n "$_jira_options" ] || _jira_options="$(jira_transition_options "$_jira_key" fields)" || {
+        _jira_unsent $?
+        return $?
+      }
       _jira_picked="$(_jira_transition_pick "$_jira_state" "$_jira_options" "$_jira_target" "$_jira_chosen" \
         "$_jira_fields")" || return $?
       _jira_id="$(_jira_select .id "$_jira_picked" -r)" || return $?
@@ -2019,4 +2182,235 @@ jira_fields() {
   _jira_url="$(jira_api_url field)" || return 10
 
   _jira_request read 'type == "array"' GET "$_jira_url"
+}
+
+# _jira_comment_step CHAVE TEXTO REFERÊNCIA MARCA [ANTERIOR] [REENVIAR] [ID_ANTERIOR]
+# Publica o comentário e imprime a etapa com o id. Em uma retomada (ANTERIOR não vazio),
+# procura antes o comentário no histórico, porque o relatório pode estar defasado. Sem
+# resposta conclusiva, a mesma busca pode comprovar a publicação, sem novo envio.
+_jira_comment_step() {
+  local _jira_key="$1" _jira_text="$2" _jira_reference="$3" _jira_mark="$4"
+  local _jira_prior="${5:-}" _jira_resend="${6:-}" _jira_id="${7:-}"
+  local _jira_url _jira_found _jira_extra _jira_body _jira_code=0 _jira_may=0
+  if [ "$_jira_prior" = 'done' ] || [ "$_jira_prior" = skipped ]; then
+    _jira_issue_ref "$_jira_id" || return 10
+    _jira_url="$(jira_api_url "issue/$_jira_key/comment/$_jira_id")" || return 10
+    _jira_found="$(_jira_request read '(.id | type == "string") and (.body | type == "object")' GET "$_jira_url")" || _jira_code=$?
+    [ "$_jira_code" -eq 0 ] || [ "$_jira_code" -eq 44 ] || { _jira_unsent "$_jira_code"; return $?; }
+    if [ "$_jira_code" -eq 0 ]; then
+      _jira_body="$(jira_adf_text "$_jira_text")" || return 10
+      # shellcheck disable=SC2016 # $ pertence ao jq
+      _jira_found="$(_jira_select '.[0].id == $id and .[0].author.accountId == .[1].accountId and
+        (.[0].body | comparable) == (.[2] | comparable)' \
+        "$_jira_found $_JIRA_CTX_ACCOUNT $_jira_body" -s --arg id "$_jira_id")" || return $?
+      [ "$_jira_found" != true ] || { _jira_step comment skipped 0 "{\"id\":\"$_jira_id\"}"; return 0; }
+    fi
+    _jira_code=0
+  fi
+  if [ -n "$_jira_prior" ]; then
+    _jira_found="$(jira_find_comment "$_jira_key" "$_jira_text" "$_jira_reference" "$_jira_mark")" || _jira_code=$?
+    [ "$_jira_code" -eq 0 ] || [ "$_jira_code" -eq 14 ] || {
+      # A leitura falhou: a dúvida anterior continua, e nada foi enviado agora.
+      [ "$_jira_prior" != uncertain ] || return 12
+      _jira_unsent "$_jira_code"
+      return $?
+    }
+    if [ "$(_jira_select .verdict "$_jira_found" -r)" = published ]; then
+      _jira_step comment 'done' 0 "$(_jira_select '{id: .matches[0], source: "history"}' "$_jira_found" -c)"
+      return 0
+    fi
+    _jira_extra="$(_jira_select '{verdict, matches, similar}' "$_jira_found" -c)" || return $?
+    [ -z "$_jira_mark" ] || _jira_extra="${_jira_extra%?},\"mark\":$_jira_mark}"
+    if [ "$_jira_code" -eq 14 ]; then
+      printf '%s\n' "Não dá para distinguir se o comentário já foi publicado. Nada foi enviado." >&2
+      _jira_step comment uncertain 12 "$_jira_extra"
+      return 12
+    fi
+    _jira_may_send comment "$_jira_prior" "$_jira_resend" || _jira_may=$?
+    if [ "$_jira_may" -ne 0 ]; then
+      _jira_failed_step comment "$_jira_may" "$_jira_extra"
+      return "$_jira_may"
+    fi
+  fi
+  if [ "${_jira_mode:-}" = plan ]; then
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_extra="$(\jq -cn --arg key "$_jira_key" --arg text "$_jira_text" '{key: $key, text: $text}')" || return 10
+    _jira_step comment pending 0 "$_jira_extra"
+    return 0
+  fi
+
+  _jira_code=0
+  _jira_found="$(jira_add_comment "$_jira_key" "$_jira_text")" || _jira_code=$?
+  if [ "$_jira_code" -eq 0 ]; then
+    _jira_extra="$(_jira_select '{id: (.id | tostring)}' "$_jira_found" -c)" || _jira_extra="{\"response\":$_jira_found}"
+    _jira_step comment 'done' 0 "$_jira_extra"
+    return 0
+  fi
+  _jira_exit_is_uncertain "$_jira_code" || return "$_jira_code"
+  _jira_found="$(jira_find_comment "$_jira_key" "$_jira_text" "$_jira_reference" "$_jira_mark")" &&
+    [ "$(_jira_select .verdict "$_jira_found" -r)" = published ] || return "$_jira_code"
+  printf '%s\n' "O histórico confirmou a publicação do comentário em $_jira_key." >&2
+  _jira_step comment 'done' 0 "$(_jira_select '{id: .matches[0], source: "history"}' "$_jira_found" -c)"
+}
+
+# jira_advance_issue CHAVE [--assign me|ACCOUNT_ID] [--to STATUS] [--comment TEXTO] [opções]
+# Executa, nesta ordem, só o que foi pedido: atribuir, levar ao STATUS e comentar. Cada
+# etapa dispensa o que já está feito e é conferida por leitura. O comentário só é publicado
+# depois de confirmado o destino. A saída é o relatório descrito no início do arquivo, com
+# as etapas assign, transition e comment.
+#   --plan                      mostra o que seria feito, sem enviar nada
+#   --transition, --known, --fields   como em jira_transition_to
+#   --reference TEXTO           trecho que identifica a entrega, como a URL do PR. Ajuda a
+#                               reconhecer o comentário em uma retomada
+#   --resume ARQUIVO            relatório da execução anterior
+#   --resend ETAPA              autoriza repetir uma etapa uncertain, depois de conferida
+jira_advance_issue() {
+  local IFS=$' \t\n'
+  local _jira_mode=run _jira_key='' _jira_assign='' _jira_to='' _jira_text='' _jira_reference=''
+  local _jira_chosen='' _jira_known='' _jira_fields='{}' _jira_resume='' _jira_resend=''
+  local _jira_digest='' _jira_reference_digest='' _jira_request_json _jira_evidence='' _jira_state _jira_mark='' _jira_target
+  local _jira_name _jira_prior _jira_output _jira_base _jira_steps='' _jira_code=0 _jira_step_code
+  local _jira_prior_assign _jira_prior_transition _jira_prior_comment _jira_prior_id
+  local _jira_newline='
+'
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --plan) _jira_mode=plan; shift; continue ;;
+      --*) [ "$#" -ge 2 ] || { _jira_local_error "Opção desconhecida ou sem valor: $1."; return 10; } ;;
+      *)
+        [ -z "$_jira_key" ] || { _jira_local_error "Informe uma única chave de issue."; return 10; }
+        _jira_issue_ref "$1" || return 10
+        _jira_key="$1"
+        shift
+        continue
+        ;;
+    esac
+    case "$1" in
+      --assign) _jira_account_ref "$2" || return 10; _jira_assign="$2" ;;
+      --to) _jira_required "o status de destino" "$2" || return 10; _jira_to="$2" ;;
+      --comment) _jira_required "o texto do comentário" "$2" || return 10; _jira_text="$2" ;;
+      --reference) _jira_reference="$2" ;;
+      --transition) _jira_transition_ref "$2" || return 10; _jira_chosen="$2" ;;
+      --known) [ -z "$2" ] || _jira_known_check "$2" || return 10; _jira_known="$2" ;;
+      --fields) _jira_fields="$(_jira_payload_file "$2" transition)" || return 10 ;;
+      --resume) _jira_required "o relatório anterior" "$2" || return 10; _jira_resume="$2" ;;
+      --resend)
+        case "$2" in
+          assign | transition | comment) _jira_resend="$_jira_resend $2" ;;
+          *) _jira_local_error "--resend aceita assign, transition ou comment."; return 10 ;;
+        esac
+        ;;
+      *) _jira_local_error "Opção desconhecida: $1."; return 10 ;;
+    esac
+    shift 2
+  done
+  _jira_issue_ref "$_jira_key" || return 10
+  [ -n "$_jira_assign$_jira_to$_jira_text" ] || {
+    _jira_local_error "Informe ao menos uma ação: --assign, --to ou --comment."
+    return 10
+  }
+  [ -n "$_jira_to" ] || [ "$_jira_chosen$_jira_known$_jira_fields" = '{}' ] || {
+    _jira_local_error "--transition, --known e --fields dependem de --to."
+    return 10
+  }
+  [ -z "$_jira_resend" ] || [ -n "$_jira_resume" ] || {
+    _jira_local_error "--resend só vale com --resume."
+    return 10
+  }
+  jira_require_init || return 10
+  [ -z "$_jira_text" ] || _jira_digest="$(_jira_digest "$_jira_text")" || return 10
+  [ -z "$_jira_reference" ] || _jira_reference_digest="$(_jira_digest "$_jira_reference")" || return 10
+  _jira_request_json="$(\jq -cn --arg assign "$_jira_assign" --arg to "$_jira_to" --arg comment "$_jira_digest" \
+    --arg reference "$_jira_reference_digest" '{assign: $assign, to: $to, comment: $comment, reference: $reference} |
+      with_entries(select(.value != ""))')" || { _jira_local_error "Não foi possível montar o pedido."; return 10; }
+  if [ -n "$_jira_resume" ]; then
+    _jira_evidence="$(_jira_evidence "$_jira_resume" advance-issue "$_jira_request_json")" || return 10
+  fi
+  # A identidade é resolvida aqui, no shell corrente, para valer também nos subshells.
+  if [ "$_jira_assign" = me ] || { [ -n "$_jira_text" ] && [ -n "$_jira_resume" ]; }; then
+    _jira_identity || return $?
+  fi
+  [ -z "$_jira_assign" ] || _jira_assign="$(_jira_account_id "$_jira_assign")" || return $?
+
+  _jira_state="$(jira_issue_state "$_jira_key")" || return $?
+  _jira_target="$(_jira_select '{key, id}' "$_jira_state" -c)" || return $?
+  _jira_key="$(_jira_select .key "$_jira_state" -r)" || return $?
+  if [ -n "$_jira_evidence" ]; then
+    [ "$(_jira_select '.[0].target.id == .[1].id' "$_jira_evidence $_jira_state" -s)" = true ] || {
+      _jira_local_error "O relatório anterior é de outra issue."
+      return 10
+    }
+  fi
+  if [ -n "$_jira_text" ]; then
+    if [ -n "$_jira_evidence" ]; then
+      # Sem a marca original, um comentário igual não pode ser atribuído a este envio.
+      _jira_mark="$(_jira_prior comment "$_jira_evidence" '.mark | objects | tojson')" || return $?
+      [ -z "$_jira_mark" ] || _jira_mark_check "$_jira_mark" || return 10
+    elif [ "$_jira_mode" = run ]; then
+      _jira_mark="$(jira_comment_mark "$_jira_key")" || return $?
+    fi
+  fi
+
+  _jira_prior_assign="$(_jira_prior assign "$_jira_evidence")" || return $?
+  _jira_prior_transition="$(_jira_prior transition "$_jira_evidence")" || return $?
+  _jira_prior_comment="$(_jira_prior comment "$_jira_evidence")" || return $?
+  _jira_prior_id="$(_jira_prior comment "$_jira_evidence" '.id | strings')" || return $?
+
+  # Daqui em diante uma escrita pode sair, então nenhum erro encerra sem o relatório.
+  for _jira_name in assign transition comment; do
+    _jira_base=''
+    _jira_output=''
+    _jira_step_code=0
+    case "$_jira_name" in
+      assign)
+        _jira_prior="$_jira_prior_assign"
+        [ -n "$_jira_assign" ] || continue
+        _jira_base="{\"accountId\":\"$_jira_assign\"}"
+        _jira_output="$(_jira_assign_step "$_jira_assign" "$_jira_state" "$_jira_prior" "$_jira_resend")" ||
+          _jira_step_code=$?
+        ;;
+      transition)
+        _jira_prior="$_jira_prior_transition"
+        [ -n "$_jira_to" ] || continue
+        _jira_base="$(_jira_select '{from: (.status | {id, name})}' "$_jira_state" -c)" || _jira_base=''
+        if [ "$_jira_code" -eq 0 ] || [ "$_jira_mode" = plan ]; then
+          # shellcheck disable=SC2016 # $ pertence ao jq
+          if [ "$(_jira_select '([.[0].steps[]? | select(.step == "transition") | .from.id // empty][0]) as $from |
+            .[1].status | $from != null and .id != $from and (refers($to) | not)' \
+            "${_jira_evidence:-null} $_jira_state" -s --arg to "$_jira_to")" != false ]; then
+            _jira_blocked "A issue $_jira_key mudou de status desde a execução anterior. A transição não foi feita." ||
+              _jira_step_code=$?
+          else
+            _jira_output="$(_jira_transition_step "$_jira_to" "$_jira_chosen" "$_jira_known" "$_jira_fields" \
+              "$_jira_state" "$_jira_prior" "$_jira_resend")" || _jira_step_code=$?
+          fi
+        fi
+        ;;
+      comment)
+        _jira_prior="$_jira_prior_comment"
+        [ -n "$_jira_text" ] || continue
+        [ -z "$_jira_mark" ] || _jira_base="{\"mark\":$_jira_mark}"
+        if [ "$_jira_code" -eq 0 ] || [ "$_jira_mode" = plan ]; then
+          _jira_output="$(_jira_comment_step "$_jira_key" "$_jira_text" "$_jira_reference" "$_jira_mark" \
+            "$_jira_prior" "$_jira_resend" "$_jira_prior_id")" || _jira_step_code=$?
+        fi
+        ;;
+    esac
+    if [ -z "$_jira_output" ] && [ "$_jira_step_code" -eq 0 ]; then
+      # Uma etapa anterior falhou. Na retomada, a situação desta não pode se perder.
+      case "$_jira_prior" in
+        '' | pending) _jira_output="$(_jira_step "$_jira_name" pending 0 "$_jira_base")" ;;
+        *)
+          # shellcheck disable=SC2016 # $ pertence ao jq
+          _jira_output="$(_jira_select '.steps[] | select(.step == $step)' "$_jira_evidence" -c --arg step "$_jira_name")" ||
+            _jira_output="$(_jira_step "$_jira_name" "$_jira_prior" 12 "$_jira_base")"
+          ;;
+      esac
+    elif [ -z "$_jira_output" ]; then
+      _jira_output="$(_jira_failed_step "$_jira_name" "$_jira_step_code" "$_jira_base")"
+    fi
+    _jira_steps="$_jira_steps$_jira_output$_jira_newline"
+    [ "$_jira_code" -ne 0 ] || _jira_code="$_jira_step_code"
+  done
+  _jira_report advance-issue "$_jira_mode" "$_jira_code" "$_jira_target" "$_jira_request_json" "$_jira_steps"
 }

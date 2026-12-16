@@ -193,6 +193,19 @@ A função lê o estado, dispensa a escrita se a issue já estiver no destino (`
 
 `--known` recebe uma transição guardada em `.jira-memories`, sempre com o contexto completo. Se tudo corresponder à issue, a lista não é consultada. Se algo divergir, o valor é ignorado. Quando o Jira recusa o ID com `400` e a lista atual mostra que ele não existe mais, a função escolhe de novo pelo destino, uma única vez (`source: "refreshed"`). Nesse caso, propor a atualização da memória com o `transition.id` devolvido. Um ID guardado que passou a levar a outro status só é percebido depois, pela releitura, com código `15`.
 
+Atribuir, transicionar e comentar em sequência, após confirmação do plano:
+
+```bash
+jira_advance_issue PROJ-123 --plan --assign me --to "Code Review" --comment "Pronto para revisão. PR: $pr" --reference "$pr"
+jira_advance_issue PROJ-123 --assign me --to "Code Review" --comment "Pronto para revisão. PR: $pr" --reference "$pr" > relatorio.json
+```
+
+Só entram as ações pedidas, e nenhuma é obrigatória. `--plan` usa os mesmos argumentos, não envia nada e mostra o que aconteceria: apresentá-lo ao usuário antes da execução. O comentário só sai depois de uma leitura confirmar o destino. A execução para na primeira etapa que falhar.
+
+A saída é um relatório JSON, impresso também quando uma etapa falha. `outcome` resume o resultado (`planned`, `completed`, `blocked`, `failed` ou `uncertain`) e `steps` traz o `state` de cada etapa: `pending` (não executada), `skipped` (desnecessária), `done` (aplicada e conferida), `failed` (recusada, sem efeito) ou `uncertain` (pode ter sido aplicada). O código de saída é o da primeira etapa que não terminou. O relatório não contém o texto do comentário.
+
+Para retomar, repetir o mesmo comando com `--resume relatorio.json`. O relatório precisa ser do mesmo site, issue e pedido. O estado é relido no Jira, então o que já foi feito não se repete. Gravar o relatório novo em outro arquivo, porque redirecionar a saída para o próprio arquivo de `--resume` o apaga antes da leitura. Na retomada seguinte, usar sempre o mais recente. Não versionar relatórios nem copiá-los para `.jira-memories`. Uma etapa `uncertain` nunca é reenviada por conta própria: mostrar o caso ao usuário e só acrescentar `--resend comment` (ou `assign`, `transition`) depois da decisão dele. Mesmo assim, se o histórico mostrar o comentário ou algo parecido, nada é publicado.
+
 Para executar um ID de transição sem conferência:
 
 ```bash
@@ -399,7 +412,7 @@ Ao atualizar `.jira-memories`, preservar entradas existentes, adicionar apenas d
 
 ## Erros Comuns
 
-As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuração) só escrevem em stdout quando a operação deu certo, com a exceção do código `14`. Em erro, imprimem o diagnóstico em stderr e devolvem um código diferente de zero, então é seguro encadear com `&&`. Decidir pelo código, sem interpretar o texto:
+As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuração) só escrevem em stdout quando a operação deu certo, com duas exceções: o código `14` e os fluxos com relatório, como `jira_advance_issue`. Em erro, imprimem o diagnóstico em stderr e devolvem um código diferente de zero, então é seguro encadear com `&&`. Decidir pelo código, sem interpretar o texto:
 
 | Código | Significado | Conduta |
 |---|---|---|
