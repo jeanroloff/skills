@@ -190,6 +190,21 @@ class ToBoard(Move):
         self.assertEqual(self.states(self.resume(lost, '7 D-1,D-2', code=12))['D-1'], ('uncertain', 12))
         self.assertEqual(self.lots, [])
 
+    def test_blocked_resume_does_not_unlock_the_next_one(self):
+        result = self.move('7 D-1')
+        self.jira.issues['D-1']['place'] = 'backlog'
+        self.requests.clear()
+        for _ in range(2):
+            result = self.resume(result.out, '7 D-1', code=16)
+            self.assertEqual(self.step(result)['issues'][0]['priorState'], 'done')
+        # Um reenvio autorizado e recusado não apaga a incerteza do primeiro envio.
+        self.jira.fail = [(502, [], {}, False), (403, [], {}, False)]
+        first = self.move('7 D-2', 102)
+        second = self.resume(first.out, '7 D-2 --resend move', code=43)
+        self.requests.clear()
+        self.assertEqual(self.states(self.resume(second.out, '7 D-2', code=12)), {'D-2': ('uncertain', 12)})
+        self.assertEqual(self.lots, [])
+
     def test_lots_survive_a_jq_failure_after_the_write(self):
         setup = '''eval "$(declare -f _jira_request | sed '1s/_jira_request/original/')"
             _jira_request() { local c=0; original "$@" || c=$?; [ "$1" != write ] || touch "$TMPDIR/quebrado"; return $c; }

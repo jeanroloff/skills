@@ -287,12 +287,53 @@ class Resume(Advance):
         self.jira.status = REVIEW
         self.check(self.resume(first.out, code=16), 'skipped', 'failed', 'pending', [])
 
+    def test_blocked_resume_does_not_unlock_the_next_one(self):
+        # O relatório de uma retomada bloqueada ou interrompida guarda a situação anterior.
+        def again(result, code, *states):
+            self.requests.clear()
+            for _ in range(2):
+                result = self.resume(result.out, code=code)
+                self.check(result, *states, [])
+            return result
+        done = self.advance()
+        self.jira.status = REVIEW
+        result = again(done, 16, 'skipped', 'failed', 'done')
+        self.assertEqual(result.json['steps'][1]['priorState'], 'done')
+        self.jira.status, self.jira.assignee = DOING, 'outra'
+        again(done, 16, 'failed', 'done', 'done')
+        self.jira.assignee, kept, self.jira.comments = ME, self.jira.comments, []
+        again(done, 16, 'skipped', 'skipped', 'failed')
+        self.jira.comments = kept
+        self.jira.reads_fail = {'1': 500}
+        again(done, 11, 'skipped', 'skipped', 'failed')
+        self.jira.reads_fail = {}
+        self.check(self.resume(done.out), 'skipped', 'skipped', 'skipped', [])
+
+    def test_original_status_is_kept_between_resumes(self):
+        self.jira.fail['transitions'] = (403, False, False)
+        result = self.advance(code=43)
+        self.requests.clear()
+        self.jira.status = REVIEW
+        for _ in range(2):
+            result = self.resume(result.out, code=16)
+            self.check(result, 'skipped', 'failed', 'pending', [])
+            self.assertEqual(result.json['steps'][1]['from']['name'], 'A fazer')
+
+    def test_uncertainty_survives_a_rejected_resend(self):
+        self.jira.fail['transitions'] = (502, False, False)
+        first = self.advance(code=102)
+        self.jira.fail['transitions'] = (403, False, False)
+        second = self.resume(first.out, f'{FULL} --resend transition', code=43)
+        self.requests.clear()
+        self.check(self.resume(second.out, code=12), 'skipped', 'uncertain', 'pending', [])
+
     def test_evidence_must_match_the_request(self):
         first = self.advance().json
         self.requests.clear()
         wrong = [{**first, 'site': 'https://outro.atlassian.net'}, {**first, 'operation': 'create-issue'},
                  {**first, 'mode': 'plan'}, {**first, 'format': 'x'}, {**first, 'steps': {}}, [first], 'texto', '',
                  {**first, 'steps': [{'step': 'comment', 'state': 'ok'}]}, {**first, 'steps': first['steps'] * 2},
+                 {**first, 'steps': [{'step': 'comment', 'state': 'failed', 'priorState': 'x'}]},
                  {**first, 'request': {**first['request'], 'to': 'Concluído'}}]
         for evidence in wrong:
             result = self.resume(evidence, code=10)
