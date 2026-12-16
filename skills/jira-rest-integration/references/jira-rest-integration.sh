@@ -8,10 +8,17 @@
 #
 # Variáveis temporárias são locais e usam o prefixo _jira_, porque o Zsh reserva
 # nomes como path e status. Só JIRA_URL, JIRA_EMAIL e JIRA_API_TOKEN são publicadas.
+# As variáveis _JIRA_CTX_* registram de qual raiz e processo veio esse contexto.
+# Carregar este arquivo só define funções e descarta um _JIRA_CTX_* herdado do
+# ambiente, porque um shell iniciado com exec mantém o mesmo PID.
 # A barra em \jq ignora aliases interativos, como jq='jq -C'.
 
+unset _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
+
+# Raiz do checkout atual, ou o diretório atual fora do Git. GIT_DIR e
+# GIT_WORK_TREE herdados são ignorados: eles podem apontar para outro checkout.
 jira_project_root() {
-  git rev-parse --show-toplevel 2>/dev/null || pwd
+  env -u GIT_DIR -u GIT_WORK_TREE git rev-parse --show-toplevel 2>/dev/null || pwd
 }
 
 jira_config_path() {
@@ -22,20 +29,53 @@ jira_memories_path() {
   printf '%s/.jira-memories\n' "$(jira_project_root)"
 }
 
-jira_config_value() {
-  local _jira_key="$1"
-  local _jira_config_path="${2:-$(jira_config_path)}"
-
-  awk -F= -v key="$_jira_key" '
-    $1 == key {
-      sub(/^[^=]*=/, "")
-      sub(/\r$/, "")
-      print
-      found=1
-      exit
+# _jira_config_scan ARQUIVO [CHAVE]
+# Valida o arquivo inteiro sem executá-lo. Com CHAVE, imprime o valor dela.
+# As mensagens citam linha e chave, nunca o conteúdo.
+_jira_config_scan() {
+  LC_ALL=C awk -v wanted="${2:-}" '
+    function fail(message) {
+      print "Erro em .jira-integration: " message > "/dev/stderr"
+      failed = 1
+      exit 1
     }
-    END { if (!found) exit 1 }
-  ' "$_jira_config_path"
+    NR == 1 { sub(/^\357\273\277/, "") }
+    { sub(/\r$/, "") }
+    /^[ \t]*(#|$)/ { next }
+    {
+      split_at = index($0, "=")
+      key = substr($0, 1, split_at - 1)
+      value = substr($0, split_at + 1)
+      if (!split_at || key !~ /^[A-Za-z_][A-Za-z0-9_]*$/)
+        fail("linha " NR " não está no formato CHAVE=valor.")
+      if (key != "JIRA_URL" && key != "JIRA_EMAIL" && key != "JIRA_API_TOKEN") next
+      if (value == "") fail(key " está vazia (linha " NR ").")
+      if (value ~ /^[ \t]|[ \t]$/) fail(key " tem espaço no início ou no fim (linha " NR ").")
+      if (value ~ /[[:cntrl:]]/) fail(key " contém caractere de controle (linha " NR ").")
+      if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) fail(key " deve ser informada sem aspas (linha " NR ").")
+      if ((key in values) && values[key] != value)
+        fail(key " aparece com valores diferentes nas linhas " lines[key] " e " NR ".")
+      values[key] = value
+      lines[key] = NR
+    }
+    END {
+      if (failed) exit 1
+      count = split("JIRA_URL JIRA_EMAIL JIRA_API_TOKEN", required, " ")
+      for (i = 1; i <= count; i++)
+        if (!(required[i] in values)) {
+          print "Erro em .jira-integration: falta " required[i] "." > "/dev/stderr"
+          exit 1
+        }
+      if (wanted == "") exit 0
+      if (!(wanted in values)) exit 1
+      print values[wanted]
+    }
+  ' "$1"
+}
+
+# jira_config_value CHAVE [ARQUIVO]
+jira_config_value() {
+  _jira_config_scan "${2:-$(jira_config_path)}" "${1:?informe a chave}"
 }
 
 jira_gitignore_covers_config() {
@@ -57,30 +97,65 @@ jira_warn_if_config_not_ignored() {
   fi
 }
 
+_jira_context_clear() {
+  unset JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
+}
+
+# Carrega as credenciais da raiz atual. O contexto anterior é descartado antes de
+# qualquer validação e o novo só é publicado quando o arquivo inteiro é válido.
 jira_init() {
-  local _jira_config_path
-  _jira_config_path="$(jira_config_path)"
+  local _jira_root _jira_file _jira_url
+  _jira_context_clear || return 1
+  _jira_root="$(jira_project_root)" || return 1
+  _jira_file="$_jira_root/.jira-integration"
 
-  [ -f "$_jira_config_path" ] || {
-    printf '%s\n' "Arquivo .jira-integration nao encontrado na raiz do projeto." >&2
+  [ -f "$_jira_file" ] || {
+    printf '%s\n' "Arquivo .jira-integration não encontrado na raiz do projeto: $_jira_root" \
+      "Credenciais do ambiente ou de outro checkout não são usadas." >&2
     return 1
   }
-
-  JIRA_URL="$(jira_config_value JIRA_URL "$_jira_config_path")"
-  JIRA_EMAIL="$(jira_config_value JIRA_EMAIL "$_jira_config_path")"
-  JIRA_API_TOKEN="$(jira_config_value JIRA_API_TOKEN "$_jira_config_path")"
-  JIRA_URL="${JIRA_URL%/}"
-
-  [ -n "$JIRA_URL" ] && [ -n "$JIRA_EMAIL" ] && [ -n "$JIRA_API_TOKEN" ] || {
-    printf '%s\n' "JIRA_URL, JIRA_EMAIL e JIRA_API_TOKEN sao obrigatorios em .jira-integration." >&2
+  [ -r "$_jira_file" ] || {
+    printf '%s\n' "Sem permissão de leitura em $_jira_file" >&2
     return 1
   }
+  _jira_config_scan "$_jira_file" || return 1
+  _jira_url="$(jira_config_value JIRA_URL "$_jira_file")" || return 1
+  while [ "${_jira_url%/}" != "$_jira_url" ]; do
+    _jira_url="${_jira_url%/}"
+  done
+
+  IFS= read -r JIRA_EMAIL <<JIRA_VALUE
+$(jira_config_value JIRA_EMAIL "$_jira_file")
+JIRA_VALUE
+  IFS= read -r JIRA_API_TOKEN <<JIRA_VALUE
+$(jira_config_value JIRA_API_TOKEN "$_jira_file")
+JIRA_VALUE
+  JIRA_URL="$_jira_url"
+  [ -n "${JIRA_URL:+x}" ] && [ -n "${JIRA_EMAIL:+x}" ] && [ -n "${JIRA_API_TOKEN:+x}" ] || {
+    _jira_context_clear
+    printf '%s\n' "Não foi possível ler as credenciais de .jira-integration." >&2
+    return 1
+  }
+  _JIRA_CTX_ROOT="$_jira_root"
+  _JIRA_CTX_URL="$JIRA_URL"
+  _JIRA_CTX_PID="$$"
 
   jira_warn_if_config_not_ignored
 }
 
+# O contexto só vale para a raiz e o processo em que foi carregado. Variáveis
+# JIRA_* herdadas do ambiente nunca contam como inicialização.
 jira_require_init() {
-  [ -n "${JIRA_URL:-}" ] && [ -n "${JIRA_EMAIL:-}" ] && [ -n "${JIRA_API_TOKEN:-}" ] || jira_init
+  local _jira_root
+  _jira_root="$(jira_project_root)" || return 1
+  if [ "${_JIRA_CTX_PID:-}" = "$$" ] &&
+    [ "${_JIRA_CTX_ROOT:-}" = "$_jira_root" ] &&
+    [ -n "${JIRA_URL:-}" ] && [ "${_JIRA_CTX_URL:-}" = "$JIRA_URL" ] &&
+    [ -n "${JIRA_EMAIL:+x}" ] && [ -n "${JIRA_API_TOKEN:+x}" ] &&
+    [ -f "$_jira_root/.jira-integration" ]; then
+    return 0
+  fi
+  jira_init
 }
 
 jira_curl() {

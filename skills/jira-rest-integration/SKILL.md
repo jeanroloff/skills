@@ -31,7 +31,10 @@ JIRA_API_TOKEN=token
 Regras:
 
 - Ler o arquivo `.jira-integration` por parsing explícito; não usar `source` para credenciais.
-- Falhar cedo se alguma chave estiver ausente ou vazia.
+- Usar somente o arquivo da raiz do checkout atual ou, fora do Git, do diretório atual. Variáveis `JIRA_*` do ambiente e arquivos de outros checkouts ou worktrees não são aceitos. Uma worktree nova precisa do próprio arquivo: pedir ao usuário que o crie, sem copiar de outro lugar.
+- Ao mudar de projeto, o helper recarrega o contexto. Se o novo projeto não tiver arquivo válido, as credenciais anteriores são descartadas e a chamada falha.
+- Aceitar comentários com `#`, linhas em branco, CRLF e valores com `=`. Outras chaves são ignoradas. Linha fora do formato, valor entre aspas ou chave repetida com valores diferentes é erro.
+- Falhar cedo se alguma chave estiver ausente ou vazia. Após editar o arquivo, executar `jira_init` de novo.
 - Remover barra final de `JIRA_URL` antes de montar URLs.
 - Não imprimir `JIRA_API_TOKEN`.
 - Verificar se `.jira-integration` está coberto por `.gitignore`; se não estiver, avisar o usuário antes de prosseguir.
