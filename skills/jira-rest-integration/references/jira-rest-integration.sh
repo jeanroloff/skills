@@ -49,8 +49,8 @@
 # vai para stdout e o código é o da falha, como nas demais.
 # jira_issue_context e jira_issues_context seguem a mesma regra.
 #
-# Os fluxos com relatório (jira_advance_issue, jira_move_to_board, jira_move_to_backlog e os
-# planos) são a exceção à regra "erro = stdout
+# Os fluxos com relatório (jira_advance_issue, jira_create_and_place, jira_move_to_board,
+# jira_move_to_backlog e os planos) são a exceção à regra "erro = stdout
 # vazio": depois da leitura inicial, sempre imprimem um relatório em uma linha JSON, mesmo
 # quando uma etapa falha, porque sem ele não há como retomar. Antes disso, nada foi enviado
 # e stdout fica vazio. O relatório tem:
@@ -2811,6 +2811,16 @@ def overall: . as $all |
 JIRA_JQ
 }
 
+# _jira_board_effect TIPO
+# Efeito de mover do backlog para um board, para os planos.
+_jira_board_effect() {
+  if [ "$1" = scrum ]; then
+    printf '%s\n' "Em um board Scrum, a operação não escolhe sprint: a issue pode continuar fora do sprint ativo."
+  else
+    printf '%s\n' "Em um board Kanban com backlog, a issue vai para a primeira coluna, o que pode mudar o status dela."
+  fi
+}
+
 # _jira_move_step DESTINO BOARD REFERÊNCIA RESOLVIDAS [ANTERIORES] [REENVIAR] [SPRINT]
 # Move as issues RESOLVIDAS (saída de _jira_resolve_issues) para board ou backlog, em lotes
 # de até 50, e imprime a etapa move. Só envia as que estão comprovadamente do outro lado.
@@ -2866,10 +2876,8 @@ _jira_move_step() {
       _jira_effect="A issue volta ao backlog do board, o que pode mudar o status dela."
       [ "$(_jira_select 'any(.[]; .sprint != null and .state != "skipped")' "$_jira_ledger")" != true ] ||
         _jira_effect="As issues com sprint saem dele, seja ativo ou futuro, e voltam ao backlog."
-    elif [ "$_jira_kind" = scrum ]; then
-      _jira_effect="Em um board Scrum, a operação não escolhe sprint: a issue pode continuar fora do sprint ativo."
     else
-      _jira_effect="Em um board Kanban com backlog, a issue vai para a primeira coluna, o que pode mudar o status dela."
+      _jira_effect="$(_jira_board_effect "$_jira_kind")"
     fi
     # shellcheck disable=SC2016 # $ pertence ao jq
     _jira_result="$(_jira_select "$(_jira_move_defs)"'.[0] as $issues | .[1:] as $lots | ($issues | overall) +
@@ -3052,4 +3060,340 @@ jira_move_to_board() {
 # assim ficar uncertain, porque a leitura não a mostra lá.
 jira_move_to_backlog() {
   _jira_move_flow backlog "$@"
+}
+
+# _jira_defaults_check JSON
+# Padrões de projeto vindos da memória. Chave desconhecida é erro, para que um nome trocado
+# não faça um padrão sumir em silêncio.
+_jira_defaults_check() {
+  local _jira_problem
+  _jira_problem="$(\jq -rs '
+    if length != 1 or (.[0] | type) != "object" then "eles devem ser um objeto JSON"
+    else .[0] | (keys - ["site", "project", "labels", "assignee", "board"]) as $unknown |
+      if $unknown != [] then "chave desconhecida: \($unknown | join(", "))"
+      elif [.site, .project] | any(.[]; type != "string" or . == "") then "site e project são obrigatórios"
+      elif .labels != null and (.labels | type != "array" or any(.[]; type != "string" or test("^$|\\s"))) then
+        "labels deve ser uma lista de textos sem espaços"
+      elif .assignee != null and .assignee != "me" then "assignee só aceita me"
+      elif .board == null then ""
+      elif (.board | type) != "object" then "board deve ser um objeto"
+      elif .board | (keys - ["id", "type", "default_destination"]) != [] then "board só aceita id, type e default_destination"
+      elif .board.id | tostring | test("^[0-9]+$") | not then "board.id deve ser numérico"
+      elif .board.type | type | IN("string", "null") | not then "board.type deve ser um texto"
+      elif .board.default_destination | IN("board", "backlog", null) | not then "default_destination deve ser board ou backlog"
+      else "" end
+    end' <<<"$1" 2>/dev/null)" || _jira_problem="não são JSON válido"
+  [ -z "$_jira_problem" ] || _jira_local_error "Padrões de projeto inválidos: $_jira_problem."
+}
+
+# _jira_own_issues PAYLOAD LIMITE CAMPOS
+# Issues criadas por esta conta no projeto do payload, da mais nova para a mais antiga.
+_jira_own_issues() {
+  local _jira_jql
+  _jira_jql="$(_jira_select '.fields.project | "project = \((.key // .id) | tostring | tojson) AND creator = currentUser() ORDER BY created DESC"' \
+    "$1" -r)" || return $?
+  jira_search_all "$_jira_jql" "$2" "$3"
+}
+
+# _jira_with JSON NOME VALOR
+# Acrescenta a um objeto JSON um campo de texto já validado. Só usa o shell.
+_jira_with() {
+  if [ "$1" = '{}' ]; then
+    printf '{"%s":"%s"}\n' "$2" "$3"
+  else
+    printf '%s,"%s":"%s"}\n' "${1%?}" "$2" "$3"
+  fi
+}
+
+# _jira_create_mark PAYLOAD
+# A issue mais nova desta conta no projeto, antes da criação. Usa o relógio do Jira para
+# separar depois o que é novo. {lastId: null} significa que não havia nenhuma.
+_jira_create_mark() {
+  local _jira_last _jira_code=0
+  _jira_last="$(_jira_own_issues "$1" 1 created)" || _jira_code=$?
+  # Um recorte cortado pelo servidor não serve de marca, e stdout ficará vazio.
+  [ "$_jira_code" -ne 14 ] || _jira_code=13
+  [ "$_jira_code" -eq 0 ] || return "$_jira_code"
+  _jira_select '.issues[0] | {lastId: .id, lastCreated: .fields.created}' "$_jira_last" -c
+}
+
+# _jira_find_created PAYLOAD MARCA
+# Procura a issue de uma criação sem resposta: mesmo projeto, criador, tipo e resumo, criada
+# depois da MARCA. A busca depende do índice, então relê algumas vezes antes de concluir que
+# não há nada. Imprime {verdict, candidates: [{key, id}]}, com verdict:
+#   created    uma única issue corresponde
+#   ambiguous  há mais de uma, há outra de mesmo resumo e tipo diferente ou criada até um dia
+#              antes da MARCA, não há MARCA válida, ou a busca não cobriu todo o período
+#   absent     nada encontrado. O índice ainda pode estar atrasado
+_jira_find_created() {
+  local _jira_issues _jira_result _jira_code _jira_attempts _jira_attempt=1 _jira_wait=1
+  _jira_attempts="$(_jira_setting JIRA_VERIFY_ATTEMPTS 4 "${JIRA_VERIFY_ATTEMPTS:-}")" || return 10
+  [ "$_jira_attempts" -le 10 ] || _jira_attempts=10
+  while :; do
+    _jira_code=0
+    _jira_issues="$(_jira_own_issues "$1" 100 summary,created,issuetype)" || _jira_code=$?
+    [ "$_jira_code" -eq 0 ] || [ "$_jira_code" -eq 14 ] || return "$_jira_code"
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_result="$(_jira_select '.[0].fields as $asked | .[1] as $mark | .[2] as $search |
+      def at: [{created: .} | instant][0];
+      ($mark.lastCreated | at) as $since |
+      ($mark != null and ($mark | has("lastId")) and ($mark.lastId == null or $since != null)) as $marked |
+      [$search.issues[] | {key, id, at: (.fields.created | at),
+        same: ((.fields.summary | fold) == ($asked.summary | fold)),
+        type: (.fields.issuetype | refers($asked.issuetype.id // $asked.issuetype.name))}] as $all |
+      ($search.complete or ($marked and $since != null and any($all[]; .at != null and .at < $since))) as $covered |
+      [$all[] | select(.same)] as $same |
+      (if $marked and $since == null then $same
+       else [$same[] | select(.id != $mark.lastId and (.at == null or $since == null or .at >= $since))] end) as $new |
+      [$same[] | select(.id as $id | all($new[]; .id != $id)) | select($since != null and .at != null and .at >= $since - 86400)] as $near |
+      {verdict: (if ($marked | not) or ($covered | not) then (if $same == [] and $covered then "absent" else "ambiguous" end)
+        elif ($new | length) == 1 and $new[0].type and $near == [] then "created"
+        elif $new == [] and $near == [] then "absent" else "ambiguous" end),
+       candidates: [($new + $near)[] | {key, id}]}' "$1 $2 $_jira_issues" -cs)" || return $?
+    [ "$(_jira_select .verdict "$_jira_result" -r)" = absent ] && [ "$_jira_attempt" -lt "$_jira_attempts" ] || break
+    command sleep "$_jira_wait" || break
+    _jira_attempt=$((_jira_attempt + 1))
+    _jira_wait=$((_jira_wait < 8 ? _jira_wait * 2 : 8))
+  done
+  printf '%s\n' "$_jira_result"
+}
+
+# _jira_create_step PAYLOAD MARCA [ANTERIOR] [REENVIAR] [CHAVE_ANTERIOR] [ID_ANTERIOR]
+# Cria a issue, uma única vez, e imprime a etapa create com key e id. Em uma retomada,
+# confere a issue já criada ou a procura antes de pensar em criar.
+_jira_create_step() {
+  local _jira_payload="$1" _jira_mark="$2" _jira_prior="${3:-}" _jira_resend="${4:-}"
+  local _jira_key="${5:-}" _jira_id="${6:-}"
+  local _jira_found _jira_extra _jira_code=0 _jira_may=0
+  if [ "$_jira_prior" = 'done' ] || [ "$_jira_prior" = skipped ]; then
+    _jira_issue_ref "$_jira_key" || return 10
+    _jira_found="$(jira_issue_fields "$_jira_key" summary,creator,project,issuetype)" || _jira_code=$?
+    if [ "$_jira_code" -eq 0 ]; then
+      # shellcheck disable=SC2016 # $ pertence ao jq
+      [ "$(_jira_select '.[0].fields as $asked | .[1].accountId as $me | .[2] | .id == $id and
+        .fields.creator.accountId == $me and (.fields.summary | fold) == ($asked.summary | fold) and
+        (.fields.project | if $asked.project.key then (.key | fold) == ($asked.project.key | fold)
+          else (.id | tostring) == ($asked.project.id | tostring) end)' \
+        "$_jira_payload $_JIRA_CTX_ACCOUNT $_jira_found" -s --arg id "$_jira_id")" = true ] || {
+        _jira_blocked "A issue $_jira_key não corresponde mais ao pedido. Nada foi criado nem movido."
+        return $?
+      }
+      _jira_step create skipped 0 "$(_jira_select '{key, id}' "$_jira_found" -c)"
+      return 0
+    fi
+    [ "$_jira_code" -eq 44 ] || { _jira_unsent "$_jira_code"; return $?; }
+    _jira_code=0
+  fi
+  if [ -n "$_jira_prior" ]; then
+    _jira_found="$(_jira_find_created "$_jira_payload" "${_jira_mark:-null}")" || {
+      _jira_code=$?
+      # A leitura falhou: a dúvida anterior continua, e nada foi enviado agora.
+      [ "$_jira_prior" != uncertain ] || return 12
+      _jira_unsent "$_jira_code"
+      return $?
+    }
+    _jira_extra="$(_jira_select '{candidates}' "$_jira_found" -c)" || return 10
+    [ -z "$_jira_mark" ] || _jira_extra="${_jira_extra%?},\"mark\":$_jira_mark}"
+    case "$(_jira_select .verdict "$_jira_found" -r)" in
+      created)
+        _jira_extra="$(_jira_select '.candidates[0] + {source: "search"}' "$_jira_found" -c)" || return 10
+        printf '%s\n' "A issue da criação anterior foi encontrada: $_jira_extra" >&2
+        _jira_step create 'done' 0 "$_jira_extra"
+        return 0
+        ;;
+      absent)
+        _jira_may_send create "$_jira_prior" "$_jira_resend" || _jira_may=$?
+        if [ "$_jira_may" -ne 0 ]; then
+          if [ -n "$_jira_key" ]; then
+            _jira_extra="$(_jira_with "$(_jira_with "$_jira_extra" key "$_jira_key")" id "$_jira_id")"
+          fi
+          _jira_failed_step create "$_jira_may" "$_jira_extra" "$_jira_prior"
+          return "$_jira_may"
+        fi
+        ;;
+      *)
+        printf '%s\n' "Há issue parecida, e não dá para saber se é a da criação anterior. Nada foi criado." >&2
+        _jira_step create uncertain 12 "$_jira_extra"
+        return 12
+        ;;
+    esac
+  fi
+  if [ "${_jira_mode:-}" = plan ]; then
+    _jira_step create pending 0 "{\"payload\":$_jira_payload}"
+    return 0
+  fi
+
+  _jira_found="$(_jira_create_send "$_jira_payload")" || return $?
+  # Antes de qualquer outro processo: se o restante falhar, a chave já está registrada.
+  printf '%s\n' "Issue criada. Resposta do Jira: $_jira_found" >&2
+  _jira_extra="$(_jira_select '{key, id: (.id | tostring)}' "$_jira_found" -c)" || _jira_extra="{\"response\":$_jira_found}"
+  _jira_step create 'done' 0 "$_jira_extra"
+}
+
+# jira_create_and_place [--plan] ARQUIVO [--board BOARD | --backlog] [--defaults JSON]
+#   [--resume ARQUIVO] [--resend create|move]
+# Cria uma issue a partir de ARQUIVO (ver jira_create_issue_file) e, se pedido, a move para
+# o board. --backlog a deixa onde ela nasce, sem movimentação. BOARD é o ID ou o objeto
+# guardado em memória (ver jira_move_to_board).
+# --defaults recebe os padrões do projeto guardados em memória: {"site", "project",
+# "labels", "assignee": "me", "board": {"id", "type", "default_destination"}}. O pedido
+# explícito prevalece: labels e assignee presentes no arquivo, mesmo vazios, e --board ou
+# --backlog não são alterados por eles. Sem default_destination, o destino é o board. Site
+# ou projeto diferente é erro.
+# A saída é o relatório descrito no início do arquivo, com as etapas create e move. A chave
+# e o ID vão para stderr assim que chegam e depois para target e para a etapa create. A
+# criação é enviada uma só vez. Na retomada, a issue já criada é conferida e só a
+# movimentação continua. Se a criação ficou uncertain, a issue é procurada primeiro, e
+# qualquer dúvida impede uma nova criação, mesmo com --resend create.
+jira_create_and_place() {
+  local IFS=$' \t\n'
+  local _jira_mode=run _jira_file='' _jira_place='' _jira_ref='' _jira_defaults='' _jira_resume='' _jira_resend=''
+  local _jira_payload _jira_canonical _jira_request_json _jira_target _jira_evidence='' _jira_mark='' _jira_board=null
+  local _jira_prior_create='' _jira_prior_move='' _jira_prior_issues='' _jira_key='' _jira_id='' _jira_resolved
+  local _jira_create='' _jira_move='' _jira_code=0 _jira_move_code=0 _jira_resend_move=''
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --plan) _jira_mode=plan; shift; continue ;;
+      --backlog)
+        [ -z "$_jira_place" ] || { _jira_local_error "Escolha --board ou --backlog."; return 10; }
+        _jira_place=backlog
+        shift
+        continue
+        ;;
+      --*) [ "$#" -ge 2 ] || { _jira_local_error "Opção desconhecida ou sem valor: $1."; return 10; } ;;
+      *)
+        [ -z "$_jira_file" ] || { _jira_local_error "Informe um único arquivo de payload."; return 10; }
+        _jira_required "o arquivo de payload" "$1" || return 10
+        _jira_file="$1"
+        shift
+        continue
+        ;;
+    esac
+    case "$1" in
+      --board)
+        [ -z "$_jira_place" ] || { _jira_local_error "Escolha --board ou --backlog."; return 10; }
+        _jira_required "o board" "$2" || return 10
+        _jira_place=board
+        _jira_ref="$2"
+        ;;
+      --defaults) [ -z "$2" ] || _jira_defaults_check "$2" || return 10; _jira_defaults="$2" ;;
+      --resume) _jira_required "o relatório anterior" "$2" || return 10; _jira_resume="$2" ;;
+      --resend)
+        case "$2" in
+          create) _jira_resend=create ;;
+          move) _jira_resend_move=move ;;
+          *) _jira_local_error "--resend aceita create ou move."; return 10 ;;
+        esac
+        ;;
+      *) _jira_local_error "Opção desconhecida: $1."; return 10 ;;
+    esac
+    shift 2
+  done
+  _jira_required "o arquivo de payload" "$_jira_file" || return 10
+  [ -z "$_jira_resend$_jira_resend_move" ] || [ -n "$_jira_resume" ] || { _jira_local_error "--resend só vale com --resume."; return 10; }
+  _jira_payload="$(_jira_payload_file "$_jira_file" create)" || return 10
+  jira_require_init || return 10
+  if [ -n "$_jira_defaults" ]; then
+    _jira_same_site "$(_jira_select .site "$_jira_defaults" -r)" ||
+      { _jira_local_error "Os padrões informados são de outro site."; return 10; }
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    [ "$(_jira_select '.[0].project as $project | .[1].fields.project.key | . != null and fold == ($project | fold)' \
+      "$_jira_defaults $_jira_payload" -s)" = true ] || {
+      _jira_local_error "Os padrões informados são de outro projeto. O arquivo precisa ter fields.project.key."
+      return 10
+    }
+    if [ -z "$_jira_place" ]; then
+      _jira_place="$(_jira_select 'if .board then .board.default_destination // "board" else "" end' "$_jira_defaults" -r)" ||
+        return 10
+      [ "$_jira_place" != board ] ||
+        _jira_ref="$(_jira_select '{id: .board.id, type: .board.type, site, project}' "$_jira_defaults" -c)" || return 10
+    fi
+  fi
+  [ "$_jira_place" != board ] || _jira_ref="$(_jira_board_ref "$_jira_ref")" || return 10
+  # A identidade é resolvida no shell corrente, para valer também nos subshells.
+  [ "$(_jira_select '.assignee' "${_jira_defaults:-null}" -r)" != me ] || _jira_identity || return $?
+  if [ -n "$_jira_defaults" ]; then
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_payload="$(_jira_select '.[0] as $defaults | .[2].accountId as $me | .[1] |
+      (if (.fields | has("labels")) or (.update // {} | has("labels")) or ($defaults.labels // []) == [] then .
+       else .fields.labels = $defaults.labels end) |
+      if (.fields | has("assignee")) or (.update // {} | has("assignee")) or $defaults.assignee != "me" then .
+      else .fields.assignee = {id: $me} end' \
+      "$_jira_defaults $_jira_payload ${_JIRA_CTX_ACCOUNT:-null}" -cs)" || return 10
+  fi
+  _jira_canonical="$(_jira_select . "$_jira_payload" -cS)" || return 10
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_request_json="$(_jira_select '{payload: $payload, destination: $place, board: .id} | with_entries(select(.value != null))' \
+    "${_jira_ref:-null}" -c --arg payload "$(_jira_digest "$_jira_canonical")" --arg place "${_jira_place:-none}")" || return 10
+  _jira_target="$(_jira_select '.fields | {project, issuetype}' "$_jira_payload" -c)" || return 10
+  if [ -n "$_jira_resume" ]; then
+    _jira_evidence="$(_jira_evidence "$_jira_resume" create-and-place "$_jira_request_json")" || return 10
+    _jira_prior_create="$(_jira_prior create "$_jira_evidence")" || return 10
+    _jira_prior_move="$(_jira_prior move "$_jira_evidence")" || return 10
+    _jira_prior_issues="$(_jira_move_prior "$_jira_evidence")" || return 10
+    _jira_key="$(_jira_prior create "$_jira_evidence" \
+      '(.key // .response.key) | strings | select(test("^[A-Z][A-Z0-9_]*-[0-9]+$"))')" || return 10
+    _jira_id="$(_jira_prior create "$_jira_evidence" '(.id // .response.id) | strings | select(test("^[0-9]+$"))')" ||
+      return 10
+    _jira_mark="$(_jira_prior create "$_jira_evidence" '.mark | objects | tojson')" || return 10
+    _jira_identity || return $?
+  fi
+
+  # Um board inacessível é descoberto antes de existir uma issue sem destino.
+  if [ "$_jira_place" = board ]; then
+    _jira_board="$(_jira_board_read "$_jira_ref")" || return $?
+    _jira_target="${_jira_target%?},\"board\":$_jira_board}"
+  fi
+  if [ -z "$_jira_evidence" ] && [ "$_jira_mode" = run ]; then
+    _jira_mark="$(_jira_create_mark "$_jira_payload")" || return $?
+  fi
+
+  # Daqui em diante uma escrita pode sair, então nenhum erro encerra sem o relatório.
+  _jira_create="$(_jira_create_step "$_jira_canonical" "$_jira_mark" "$_jira_prior_create" "$_jira_resend" \
+    "$_jira_key" "$_jira_id")" || _jira_code=$?
+  if [ -z "$_jira_create" ]; then
+    _jira_create='{}'
+    [ -z "$_jira_mark" ] || _jira_create="{\"mark\":$_jira_mark}"
+    # Uma leitura que falhou agora não apaga a chave já conhecida.
+    [ -z "$_jira_key" ] || _jira_create="$(_jira_with "$(_jira_with "$_jira_create" key "$_jira_key")" id "$_jira_id")"
+    _jira_create="$(_jira_failed_step create "$_jira_code" "$_jira_create" "$_jira_prior_create")"
+  fi
+  if [ "$_jira_code" -eq 0 ]; then
+    _jira_key="$(_jira_select '.key // .response.key // ""' "$_jira_create" -r)" || _jira_key=''
+    _jira_id="$(_jira_select '.id // .response.id // ""' "$_jira_create" -r)" || _jira_id=''
+    [ -z "$_jira_key" ] || _jira_target="${_jira_target%?},\"key\":\"$_jira_key\",\"id\":\"$_jira_id\"}"
+  fi
+
+  if [ "$_jira_place" != board ]; then
+    _jira_move=notRequested
+    [ "$_jira_place" != backlog ] || _jira_move=leftInBacklog
+    _jira_move="$(_jira_step move skipped 0 "{\"reason\":\"$_jira_move\"}")"
+  elif [ "$_jira_code" -eq 0 ] && [ -n "$_jira_key" ]; then
+    _jira_resolved="$(_jira_resolve_issues "$_jira_key")" && _jira_move="$(_jira_move_step board "$_jira_board" \
+      "$_jira_ref" "$_jira_resolved" "$_jira_prior_issues" "$_jira_resend_move")" || _jira_move_code=$?
+    if [ -z "$_jira_move" ]; then
+      # A leitura que antecede o envio falhou: nada foi movido agora.
+      _jira_unsent "$_jira_move_code" || _jira_move_code=$?
+      _jira_move="$(_jira_failed_step move "$_jira_move_code" '' "$_jira_prior_move")"
+    fi
+    _jira_code="$_jira_move_code"
+  elif [ "$_jira_code" -eq 0 ] && [ "$_jira_mode" = plan ]; then
+    _jira_move="$(_jira_board_effect "$(_jira_select .type "$_jira_board" -r)")"
+    _jira_move="$(_jira_step move pending 0 "{\"effects\":[\"$_jira_move\"]}")"
+  elif [ "$_jira_code" -eq 0 ]; then
+    # Criada, mas a resposta não pôde ser interpretada. Ela está na etapa create.
+    _jira_code=10
+  fi
+  if [ -z "$_jira_move" ]; then
+    # Não chegou a vez dela, ou a leitura falhou. A situação anterior não pode se perder.
+    case "$_jira_prior_move" in
+      '' | pending) _jira_move="$(_jira_step move pending 0)" ;;
+      *)
+        _jira_move="$(_jira_select '.steps[] | select(.step == "move")' "$_jira_evidence" -c)" ||
+          _jira_move="$(_jira_step move "$_jira_prior_move" 12)"
+        ;;
+    esac
+  fi
+  _jira_report create-and-place "$_jira_mode" "$_jira_code" "$_jira_target" "$_jira_request_json" "$_jira_create
+$_jira_move"
 }

@@ -58,7 +58,7 @@ jira_init
 4. Para metadados repetitivos, preferir valores conhecidos em `.jira-memories`: project key, tag/label do projeto, issue types, campos customizados, status e transitions.
 5. Para escrita, explicar a operação, issue alvo e payload resumido; pedir confirmação explícita do usuário antes de executar.
 6. Para transicionar uma issue, usar `jira_transition_to` com o status de destino. Passar em `--known` o ID salvo em `.jira-memories` quando houver correspondência por site, projeto, tipo da issue, status atual e destino. Se o ID guardado estiver obsoleto, sugerir atualizar `.jira-memories`.
-7. Ao criar issues, aplicar o destino padrão de board registrado em `.jira-memories`: depois da criação, movê-las com `jira_move_to_board`, que verifica o resultado, salvo se o usuário pedir Backlog ou outro board. Não assumir que status ou rank, isoladamente, removem uma issue do Backlog.
+7. Ao criar issues, aplicar o destino padrão de board registrado em `.jira-memories`: usar `jira_create_and_place` com esses padrões em `--defaults`, que cria, move e verifica o resultado, salvo se o usuário pedir Backlog ou outro board. Não assumir que status ou rank, isoladamente, removem uma issue do Backlog.
 8. Preferir respostas resumidas, com chave da issue, título, status, links e próximos passos.
 
 Operações de escrita incluem criar issue, editar campos, atribuir, comentar, vincular issues, transicionar status e adicionar/mover issues para um board.
@@ -244,6 +244,20 @@ jira_create_issue_file nova-issue.json
 ```
 
 `--plan` valida e mostra o payload sem enviar nada. Projeto, tipo e resumo são obrigatórios, e `description` só aceita um documento ADF. Outros campos obrigatórios dependem do projeto: se faltar algum, o Jira recusa com `40`, nada é criado e o nome do campo aparece em stderr. A criação é enviada uma única vez e a resposta traz `id` e `key`: registrá-los antes de qualquer outro passo. Depois de um resultado incerto (`12`, `48` ou `1xx`), procurar a issue pelo resumo antes de pensar em criar outra.
+
+Criar e levar ao destino em uma única operação retomável, após confirmação do plano:
+
+```bash
+padroes='{"site":"https://empresa.atlassian.net","project":"PROJ","labels":["minha-tag"],"assignee":"me","board":{"id":7,"type":"kanban","default_destination":"board"}}'
+jira_create_and_place --plan nova-issue.json --defaults "$padroes"
+jira_create_and_place nova-issue.json --defaults "$padroes" > criacao.json
+```
+
+`--defaults` recebe os padrões guardados em `.jira-memories`, com os valores do projeto atual. O helper não lê esse arquivo. O pedido do usuário prevalece: `labels` e `assignee` presentes no payload, mesmo vazios, não mudam, e `--board BOARD` ou `--backlog` substituem o destino padrão. `--backlog` só cria, sem mover. Padrões de outro site ou projeto são recusados. O plano mostra o payload final e o efeito sobre o board.
+
+A chave e o ID saem em stderr assim que o Jira responde e ficam no relatório, em `target` e na etapa `create`, mesmo que a movimentação falhe. Informá-los ao usuário imediatamente. Para continuar, repetir o comando com `--resume criacao.json`: a issue existente é conferida e só a movimentação prossegue. Nunca criar outra issue para recuperar a segunda etapa.
+
+Se a própria criação ficou `uncertain`, a retomada procura a issue por projeto, criador, tipo e resumo, e continua se encontrar uma única correspondente. Com qualquer dúvida, mostra as possíveis em `candidates` e não cria nada. Se o usuário reconhecer uma delas, seguir com `jira_move_to_board` e essa chave. Se nada for encontrado, a busca pode estar atrasada: esperar, retomar de novo e só usar `--resend create` com a decisão do usuário.
 
 Em `jira_create_issue` e `jira_add_comment`, o texto é simples: uma linha em branco separa parágrafos e as outras quebras de linha são mantidas dentro do parágrafo. Markdown e marcação wiki não são interpretados. A descrição é opcional e é omitida quando vazia. Comentário vazio é recusado. Para formatação rica (listas, links, menções, blocos de código), enviar um documento ADF pronto no arquivo de `jira_create_issue_file` ou `jira_edit_issue_file`, que não é convertido. Nós de texto ADF nunca podem ser vazios.
 
@@ -458,7 +472,7 @@ Ao atualizar `.jira-memories`, preservar entradas existentes, adicionar apenas d
 
 ## Erros Comuns
 
-As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuração) só escrevem em stdout quando a operação deu certo, com duas exceções: o código `14` e os fluxos com relatório, como `jira_advance_issue`. Em erro, imprimem o diagnóstico em stderr e devolvem um código diferente de zero, então é seguro encadear com `&&`. Decidir pelo código, sem interpretar o texto:
+As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuração) só escrevem em stdout quando a operação deu certo, com duas exceções: o código `14` e os fluxos com relatório (`jira_advance_issue`, `jira_create_and_place`, `jira_move_to_board` e `jira_move_to_backlog`). Em erro, imprimem o diagnóstico em stderr e devolvem um código diferente de zero, então é seguro encadear com `&&`. Decidir pelo código, sem interpretar o texto:
 
 | Código | Significado | Conduta |
 |---|---|---|
