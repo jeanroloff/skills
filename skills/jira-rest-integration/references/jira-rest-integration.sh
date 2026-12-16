@@ -798,10 +798,26 @@ jira_get_issue() {
   _jira_request read '.key | type == "string"' GET "$_jira_url"
 }
 
+# jira_issue_fields CHAVE CAMPOS
+# Lê só os campos pedidos (IDs separados por vírgula), sem expansões. A saída é a
+# resposta original da API: id, key e fields. O Jira ignora sem erro um campo que
+# não existe ou não se aplica à issue: nesse caso ele não aparece em fields.
+jira_issue_fields() {
+  local _jira_issue_key="${1:-}"
+  local _jira_fields _jira_url
+  _jira_issue_ref "$_jira_issue_key" || return 10
+  _jira_fields="$(_jira_field_list "${2:-}")" || return 10
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$_jira_issue_key" "fields=$_jira_fields")" || return 10
+
+  _jira_request read '(.key | type == "string") and (.fields | type == "object" or . == null)' GET "$_jira_url"
+}
+
 jira_issue_summary() {
   local _jira_issue
   jira_require_init || return 10
-  _jira_issue="$(jira_get_issue "${1:-}")" || return $?
+  _jira_issue="$(jira_issue_fields "${1:-}" \
+    summary,status,issuetype,priority,assignee,labels,description)" || return $?
 
   _jira_select 'if (.fields | type) != "object" then error("resposta sem fields") else {
       key,

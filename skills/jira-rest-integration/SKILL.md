@@ -95,6 +95,14 @@ Buscar issue:
 jira_issue_summary PROJ-123
 ```
 
+Ler só os campos necessários, pelo ID, na resposta original da API:
+
+```bash
+jira_issue_fields PROJ-123 "status,duedate,customfield_10010"
+```
+
+`jira_issue_summary` também pede apenas os campos que mostra. Um campo inexistente ou que não se aplica à issue não gera erro: ele só não aparece em `.fields`, o que é diferente de vir `null`. Usar `jira_get_issue CHAVE [expand]` somente quando for preciso a issue inteira ou uma expansão, como `changelog`.
+
 Pesquisar por JQL:
 
 ```bash
