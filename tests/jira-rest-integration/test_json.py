@@ -15,6 +15,7 @@ READS = {
     'jira_get_comments D-1': {'comments': []},
     'jira_recent_comments D-1': {'comments': [], 'total': 0},
     'jira_comments_all D-1': {'comments': [], 'total': 0},
+    'jira_comment_mark D-1': {'comments': [], 'total': 0},
     'jira_list_transitions D-1': {'transitions': []},
     'jira_transition_names D-1': {'transitions': []},
     'jira_transition_options D-1': {'transitions': []},

@@ -154,6 +154,15 @@ Adicionar comentário, após confirmação:
 jira_add_comment PROJ-123 "Comentário aqui"
 ```
 
+A resposta traz o `id` do comentário: guardá-lo até o fim da tarefa. Se o envio terminar com resultado incerto (`12`, `48` ou `1xx`), não comentar de novo. Procurar primeiro o que foi publicado:
+
+```bash
+marca="$(jira_comment_mark PROJ-123)"     # antes de comentar
+jira_find_comment PROJ-123 "Comentário aqui" "https://github.com/org/repo/pull/123" "$marca"
+```
+
+`jira_find_comment CHAVE TEXTO [REFERÊNCIA] [MARCA]` lê o histórico inteiro e compara autor e texto. `verdict: "published"` confirma a publicação, com os IDs em `matches`. `ambiguous`, com código `14`, significa que não dá para distinguir: mostrar os IDs ao usuário e não republicar. `absent` significa que nada foi encontrado até aquela leitura, mas um envio recente ainda pode ser processado pelo Jira. Só republicar com decisão do usuário. Um texto parecido, sozinho, não é motivo para deixar de publicar um comentário novo.
+
 Atribuir, após confirmação, a uma conta pelo `accountId` ou à conta da credencial com `me`:
 
 ```bash

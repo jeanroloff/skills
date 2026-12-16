@@ -998,6 +998,22 @@ def instant: try (
   (.at + "Z" | fromdate) + ("0" + (.ms // "") | tonumber) -
     ((.h | tonumber) * 3600 + (.m | tonumber) * 60) * (if .sign == "-" then -1 else 1 end)
   ) catch empty;
+# Comparação de comentários. $text é o texto a publicar, $me a conta atual e $mark a saída
+# de jira_comment_mark, ou null. Só o texto é comparado, sem espaços nas pontas das linhas.
+def comparable: try adf_text catch "" | split("\n") | map(gsub("^\\s+|\\s+$"; "") | select(. != "")) | join("\n");
+def cites($reference): $reference != "" and (. / $reference) as $parts |
+  any(range(1; $parts | length); ($parts[. - 1] | test("[A-Za-z0-9]$") and ($reference | test("^[A-Za-z0-9]")) | not)
+    and ($parts[.] | test("^[A-Za-z0-9]") | not));
+def published($text; $reference; $me; $mark):
+  ($mark != null and ($mark.total == 0 or ([$mark | {created: .lastCreated} | instant] | length) == 1)) as $marked |
+  .complete as $complete | .count as $count |
+  [.comments[] | select(.author.accountId == $me.accountId) |
+    select(($marked | not) or $mark.total == 0 or (.id != $mark.lastId and
+      ([instant] | length == 0 or .[0] >= ($mark | {created: .lastCreated} | instant)))) |
+    (.body | comparable) as $body | {id, same: ($body == $text), similar: ($body != $text and ($body | cites($reference)))}] |
+  {matches: map(select(.same) | .id), similar: map(select(.similar) | .id), read: $count, complete: $complete} |
+  {verdict: (if .matches != [] then (if $marked or ($text | cites($reference)) then "published" else "ambiguous" end)
+    elif .similar != [] or .complete != true then "ambiguous" else "absent" end)} + .;
 # Os $limit comentários mais recentes a partir do campo comment de uma busca, no mesmo
 # formato de jira_recent_comments. null se o campo não comprovar que trouxe todos.
 def embedded($limit):
@@ -1394,6 +1410,51 @@ jira_comments_all() {
   _jira_comments "${1:-}" created "${2:-5000}" "${2:-}" "${3:-100}"
 }
 
+# jira_comment_mark CHAVE
+# Ponto de partida para reconhecer depois um comentário novo: quantos existem agora e o ID
+# e a data do mais recente. Não contém texto nem autor. Obter antes de comentar.
+jira_comment_mark() {
+  local _jira_last _jira_code=0
+  _jira_last="$(jira_recent_comments "${1:-}" 1)" || _jira_code=$?
+  [ "$_jira_code" -eq 0 ] || [ "$_jira_code" -eq 14 ] || return "$_jira_code"
+  _jira_select '{total, lastId: .comments[0].id, lastCreated: .comments[0].created}' "$_jira_last" -c
+}
+
+_jira_mark_check() {
+  \jq -es 'length == 1 and (.[0] | type == "object" and (.total | type == "number"))' <<<"$1" >/dev/null 2>&1 ||
+    _jira_local_error "A marca deve ser a saída de jira_comment_mark."
+}
+
+# jira_find_comment CHAVE TEXTO [REFERÊNCIA] [MARCA]
+# Procura em todo o histórico um comentário da conta atual com o mesmo TEXTO, para decidir
+# o que fazer depois de um envio sem resposta. Só lê. MARCA é a saída de jira_comment_mark
+# obtida antes do envio e exclui os comentários anteriores. REFERÊNCIA é um trecho que
+# identifica a entrega, como a URL do PR. A saída traz matches (IDs com o mesmo texto),
+# similar (texto diferente que cita a REFERÊNCIA), read, complete e verdict:
+#   published  há comentário com o mesmo texto, e a MARCA ou a REFERÊNCIA contida nele
+#              comprova que é deste envio
+#   absent     o histórico completo não tem nada parecido. Um envio recente sem resposta
+#              ainda pode ser processado pelo Jira depois desta leitura
+#   ambiguous  não dá para distinguir: texto igual sem MARCA nem REFERÊNCIA, texto só
+#              parecido ou histórico incompleto. O código é 14
+jira_find_comment() {
+  local _jira_mark="${4:-}" _jira_history _jira_body _jira_found _jira_code=0
+  _jira_issue_ref "${1:-}" || return 10
+  _jira_required "o texto do comentário" "${2:-}" || return 10
+  [ -z "$_jira_mark" ] || _jira_mark_check "$_jira_mark" || return 10
+  jira_require_init || return 10
+  _jira_body="$(jira_adf_text "$2")" || return 10
+  _jira_identity || return $?
+  _jira_history="$(jira_comments_all "$1")" || _jira_code=$?
+  [ "$_jira_code" -eq 0 ] || [ "$_jira_code" -eq 14 ] || return "$_jira_code"
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_found="$(_jira_select '.[1] as $me | .[2] as $mark | (.[3] | comparable) as $text |
+    .[0] | published($text; $reference; $me; $mark)' \
+    "$_jira_history $_JIRA_CTX_ACCOUNT ${_jira_mark:-null} $_jira_body" -cs --arg reference "${3:-}")" || return $?
+  printf '%s\n' "$_jira_found"
+  [ "$(_jira_select .verdict "$_jira_found" -r)" != ambiguous ] || return 14
+}
+
 # _jira_context_fields QUANTIDADE_DE_COMENTÁRIOS CAMPOS_EXTRAS
 # Valida os dois argumentos das funções de contexto e imprime a lista de campos.
 _jira_context_fields() {
@@ -1529,10 +1590,14 @@ jira_issues_context() {
   return "$_jira_partial"
 }
 
+# jira_add_comment CHAVE TEXTO
+# Publica um comentário e imprime a resposta do Jira, com o id. Nunca confere se já existe
+# um igual, porque comentários repetidos podem ser legítimos. Se o resultado for incerto,
+# use jira_find_comment antes de decidir por um novo envio.
 jira_add_comment() {
   local _jira_issue_key="${1:-}"
   local _jira_comment_text="${2:-}"
-  local _jira_url _jira_payload
+  local _jira_url _jira_payload _jira_code=0
   _jira_issue_ref "$_jira_issue_key" || return 10
   _jira_required "o texto do comentário" "$_jira_comment_text" || return 10
   jira_require_init || return 10
@@ -1542,7 +1607,10 @@ jira_add_comment() {
   )" || _jira_payload=''
   _jira_payload_check "$_jira_payload" '.body.content | length > 0' || return 10
 
-  _jira_request write 'has("id")' POST "$_jira_url" "$_jira_payload"
+  _jira_request write 'has("id")' POST "$_jira_url" "$_jira_payload" || _jira_code=$?
+  ! _jira_exit_is_uncertain "$_jira_code" ||
+    printf '%s\n' "Use jira_find_comment $_jira_issue_key para procurar o comentário." >&2
+  return "$_jira_code"
 }
 
 # _jira_step ETAPA SITUAÇÃO CÓDIGO [EXTRAS]

@@ -52,6 +52,8 @@ jira_myself
 jira_assign DEMO-1 me
 jira_transition_options DEMO-1 fields
 jira_transition_to DEMO-1 Feito
+jira_comment_mark DEMO-1
+jira_find_comment DEMO-1 texto
 '''
 
 
@@ -70,7 +72,8 @@ class Scope(Case):
                              (200, ISSUE), (204, None), (200, assigned('conta-1')),
                              (200, {'transitions': []}),
                              (200, ISSUE), (200, {'transitions': [OPTION]}), (204, None),
-                             (200, {**ISSUE, 'fields': {**ISSUE['fields'], 'status': OPTION['to']}})):
+                             (200, {**ISSUE, 'fields': {**ISSUE['fields'], 'status': OPTION['to']}}),
+                             (200, {'comments': [], 'total': 0}), (200, {'comments': [], 'total': 0})):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):
