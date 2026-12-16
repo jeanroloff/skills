@@ -224,6 +224,7 @@ class Case(unittest.TestCase):
         self.lock = threading.Lock()
         self.requests = []
         self.replies = []
+        self.sent = []  # bytes do corpo de cada resposta enviada
         self.unexpected = []
         self.steps = 0
         LAB.cases[self.id_path] = self
@@ -267,13 +268,14 @@ class Case(unittest.TestCase):
                        capture_output=True)
 
     def respond(self, status=200, body=None, headers=None, drop=False):
-        """Enfileira uma resposta. `body` aceita dict/list, str ou bytes.
+        """Enfileira uma resposta. `body` aceita dict/list, str, bytes ou uma função
+        que recebe a requisição e devolve dict ou list.
 
         `drop=True` recebe a requisição e fecha a conexão sem responder.
         """
         if body is None:
             payload = b''
-        elif isinstance(body, bytes):
+        elif isinstance(body, bytes) or callable(body):
             payload = body
         elif isinstance(body, str):
             payload = body.encode()
@@ -287,7 +289,11 @@ class Case(unittest.TestCase):
             if not self.replies:
                 self.unexpected.append(request)
                 return 599, b'{}', {}, False
-            return self.replies.pop(0)
+            status, payload, headers, drop = self.replies.pop(0)
+            if callable(payload):
+                payload = json.dumps(payload(request), ensure_ascii=False).encode()
+            self.sent.append(len(payload))
+            return status, payload, headers, drop
 
     def simulate_curl(self, code, out='', err=''):
         """A próxima execução do curl não usa a rede: só imprime e sai com `code`."""

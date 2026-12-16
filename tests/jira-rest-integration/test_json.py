@@ -7,6 +7,8 @@ READS = {
     'jira_issue_summary D-1': {'id': '1', 'key': 'D-1', 'fields': {}},
     'jira_issue_fields D-1 summary': {'id': '1', 'key': 'D-1', 'fields': {}},
     'jira_issue_state D-1': ISSUE,
+    'jira_issue_context D-1 0': ISSUE,
+    'jira_issues_context DEMO-1 0': {'issues': [ISSUE]},
     'jira_search "project = D"': {'issues': []},
     'jira_search_all "project = D"': {'issues': []},
     'jira_get_comments D-1': {'comments': []},
