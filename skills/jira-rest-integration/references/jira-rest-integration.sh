@@ -26,6 +26,14 @@
 # jira_init e jira_api_url devolvem 1 em falha. jira_curl devolve 1 quando recusa a
 # chamada antes do envio e, fora isso, o código do próprio curl.
 #
+# Ajustes operacionais, lidos do shell ou do ambiente e nunca de .jira-integration.
+# Todos em segundos, inteiros maiores que zero:
+#   JIRA_CONNECT_TIMEOUT  conexão e TLS, em toda chamada (padrão 10)
+#   JIRA_MAX_TIME         requisição JSON completa (padrão 60)
+#   JIRA_STALL_TIMEOUT    transferência parada, em toda chamada (padrão 60)
+# jira_curl não tem limite total, para não cortar downloads longos. Opções de tempo
+# passadas a ele prevalecem sobre estes valores.
+#
 # A barra em \jq ignora aliases interativos, como jq='jq -C'.
 
 unset _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
@@ -338,17 +346,34 @@ _jira_curl_credentials() {
   printf 'user = "%s"\n' "${_jira_user//\"/\\\"}"
 }
 
+# _jira_setting NOME PADRÃO VALOR
+_jira_setting() {
+  case "$3" in
+    '') printf '%s\n' "$2" ;;
+    *[!0-9]* | 0*)
+      printf '%s\n' "$1 deve ser um número inteiro maior que zero." >&2
+      return 1
+      ;;
+    *) printf '%s\n' "$3" ;;
+  esac
+}
+
 # Transporte bruto: aceita as opções usuais do curl e devolve corpo e código dele.
 # Devolve 1 quando a chamada é recusada localmente, sem envio.
 jira_curl() {
+  local _jira_connect _jira_stall
   jira_require_init || return 1
   _jira_curl_check_args "$@" || return 1
+  _jira_connect="$(_jira_setting JIRA_CONNECT_TIMEOUT 10 "${JIRA_CONNECT_TIMEOUT:-}")" || return 1
+  _jira_stall="$(_jira_setting JIRA_STALL_TIMEOUT 60 "${JIRA_STALL_TIMEOUT:-}")" || return 1
 
   # As credenciais vão pelo descritor 3: ficam fora dos argumentos do processo e
   # deixam a entrada padrão livre para corpos enviados com --data @-.
   # -q precisa ser o primeiro argumento para ignorar o .curlrc. Com -L, o curl
   # não repassa a credencial de -K quando o redirecionamento muda de origem.
-  command curl -q -sS --proto '=https' --proto-redir '=https' -K /dev/fd/3 "$@" 3<<JIRA_CURL_CONFIG
+  command curl -q -sS --proto '=https' --proto-redir '=https' \
+    --connect-timeout "$_jira_connect" --speed-limit 1 --speed-time "$_jira_stall" \
+    -K /dev/fd/3 "$@" 3<<JIRA_CURL_CONFIG
 $(_jira_curl_credentials)
 JIRA_CURL_CONFIG
 }
@@ -457,7 +482,7 @@ _jira_error_detail() {
 _jira_request() {
   local _jira_class="$1" _jira_expected="$2" _jira_method="$3" _jira_url="$4"
   local _jira_body="${5:-}"
-  local _jira_output _jira_status _jira_detail _jira_code=0
+  local _jira_output _jira_status _jira_started _jira_detail _jira_max_time _jira_code=0
   local _jira_newline='
 '
   case "$_jira_class" in
@@ -468,13 +493,17 @@ _jira_request() {
       ;;
   esac
   jira_require_init || return 10
+  _jira_max_time="$(_jira_setting JIRA_MAX_TIME 60 "${JIRA_MAX_TIME:-}")" || return 10
 
-  set -- --globoff -H "Accept: application/json"
+  set -- --globoff --max-time "$_jira_max_time" -H "Accept: application/json"
   [ "$_jira_method" = GET ] || set -- "$@" -X "$_jira_method"
   [ -z "$_jira_body" ] ||
     set -- "$@" -H "Content-Type: application/json" --data-binary @-
-  _jira_output="$(jira_curl "$@" -w '\n%{http_code}' "$_jira_url" <<<"$_jira_body")" || _jira_code=$?
+  _jira_output="$(jira_curl "$@" -w '\n%{http_code} %{time_pretransfer}' "$_jira_url" <<<"$_jira_body")" ||
+    _jira_code=$?
   _jira_status="${_jira_output##*"$_jira_newline"}"
+  _jira_started="${_jira_status#* }"
+  _jira_status="${_jira_status%% *}"
   _jira_output="${_jira_output%"$_jira_newline"*}"
 
   case "$_jira_status" in
@@ -494,11 +523,14 @@ _jira_request() {
   esac
 
   if [ "$_jira_code" -ne 0 ]; then
-    case "$_jira_code" in
+    case "$_jira_code:$_jira_started" in
       # Recusa de jira_curl, erro de uso do curl ou curl ausente.
-      1 | 2 | 3 | 4 | 126 | 127) return 10 ;;
-      # Proxy, DNS, conexão e negociação TLS: o curl ainda não tinha enviado nada.
-      5 | 6 | 7 | 35 | 51 | 53 | 54 | 58 | 59 | 60 | 66 | 77 | 83 | 90 | 91 | 97)
+      1:* | 2:* | 3:* | 4:* | 126:* | 127:*) return 10 ;;
+      # Proxy, DNS, conexão e negociação TLS ocorrem antes do envio. No tempo
+      # esgotado (28), a prova é time_pretransfer zerado. size_request não serve: o
+      # curl o informa como 0 mesmo quando o tempo acaba depois do envio.
+      5:* | 6:* | 7:* | 35:* | 51:* | 53:* | 54:* | 58:* | 59:* | 60:* | 66:* | 77:* | 83:* | \
+        90:* | 91:* | 97:* | 28:0[.,]000000)
         printf '%s\n' "Falha de transporte (curl $_jira_code). Nada foi enviado ao Jira." >&2
         return 11
         ;;

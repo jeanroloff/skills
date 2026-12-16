@@ -302,6 +302,8 @@ As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuraç
 | `40` a `99` | HTTP 4xx, status = código + 360 (`404` vira `44`) | Ver a lista abaixo |
 | `100` a `125` | HTTP 5xx, status = código + 400 (`503` vira `103`) | Em escrita, conferir antes de repetir |
 
+Os limites de tempo são variáveis opcionais do shell, em segundos, e não pertencem ao `.jira-integration`: `JIRA_CONNECT_TIMEOUT` (conexão, padrão 10), `JIRA_MAX_TIME` (requisição JSON completa, padrão 60) e `JIRA_STALL_TIMEOUT` (transferência parada, padrão 60). Exemplo: `JIRA_MAX_TIME=120 jira_fields`. Downloads por `jira_curl` não têm limite total, e opções como `--max-time` passadas a ele prevalecem. Tempo esgotado na conexão devolve `11`. Depois do envio de uma escrita, devolve `12`.
+
 `jira_curl` é transporte bruto: um erro HTTP devolve `0`, a menos que o chamador use `--fail`. Em chamadas manuais, conferir o status com `-w`.
 
 - `401 Unauthorized`: token inválido, expirado ou email incorreto.
