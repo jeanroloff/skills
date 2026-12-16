@@ -3,6 +3,7 @@ from harness import Case, BASIC, EMAIL, TOKEN
 from test_transport import ISSUE
 
 READS = {
+    'jira_myself': {'accountId': 'conta-1', 'displayName': 'Pessoa'},
     'jira_get_issue D-1': {'id': '1', 'key': 'D-1', 'fields': {}},
     'jira_issue_summary D-1': {'id': '1', 'key': 'D-1', 'fields': {}},
     'jira_issue_fields D-1 summary': {'id': '1', 'key': 'D-1', 'fields': {}},

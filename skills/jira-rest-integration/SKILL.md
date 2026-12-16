@@ -130,6 +130,14 @@ jira_search_all "project = PROJ AND labels = api ORDER BY key" 200 "summary,stat
 
 A saída é `{"issues":[...],"complete":...,"stoppedBy":...,"count":...,"pages":...,"limit":...}`. Só `complete: true` autoriza dizer que a lista está completa. Nos outros casos, `stoppedBy` informa o motivo: `limit` (há mais itens além do limite) ou `server` (o Jira parou antes do fim, e `warnings` traz os avisos dele, se houver). O código de saída é `0` quando veio tudo o que foi pedido, inclusive quando o limite passado na chamada foi atingido, e `14` quando o corte foi do servidor ou do limite padrão. Se uma página falhar, nada é impresso e o código é o da falha. Não citar um total que a API não informou.
 
+Identificar a conta da credencial em uso, sem email:
+
+```bash
+jira_myself
+```
+
+A resposta é reutilizada no mesmo shell até `jira_init` ou a troca de projeto. Um valor obtido por `$(jira_myself)` não fica guardado: quando forem necessárias várias chamadas, executar antes `jira_myself >/dev/null`. Não gravar `accountId`, nome ou email em `.jira-memories`.
+
 Buscar comentários:
 
 ```bash

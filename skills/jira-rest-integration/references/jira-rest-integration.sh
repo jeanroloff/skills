@@ -8,7 +8,8 @@
 #
 # Variáveis temporárias são locais e usam o prefixo _jira_, porque o Zsh reserva
 # nomes como path e status. Só JIRA_URL, JIRA_EMAIL e JIRA_API_TOKEN são publicadas.
-# As variáveis _JIRA_CTX_* registram de qual raiz e processo veio esse contexto.
+# As variáveis _JIRA_CTX_* registram de qual raiz e processo veio esse contexto e, depois
+# de jira_myself, a conta que o Jira reconheceu nele. Nenhuma delas é exportada.
 # Carregar este arquivo só define funções e descarta um _JIRA_CTX_* herdado do
 # ambiente, porque um shell iniciado com exec mantém o mesmo PID.
 #
@@ -59,7 +60,7 @@
 # A barra em \jq ignora aliases interativos, como jq='jq -C'. Funções com case
 # fixam um IFS local: o Bash 3.2 erra padrões que contêm caracteres do IFS do chamador.
 
-unset _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
+unset _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID _JIRA_CTX_ACCOUNT
 
 # GIT_DIR e GIT_WORK_TREE herdados são ignorados: podem apontar para outro checkout.
 _jira_git() {
@@ -187,7 +188,7 @@ jira_warn_if_config_not_ignored() {
 }
 
 _jira_context_clear() {
-  unset JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
+  unset JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID _JIRA_CTX_ACCOUNT
 }
 
 # Tira o atributo de exportação, que pode vir do ambiente ou de set -a, para que
@@ -201,8 +202,9 @@ _jira_context_unexport() {
     [ -z "${_JIRA_CTX_ROOT+x}" ] || typeset -g +x _JIRA_CTX_ROOT
     [ -z "${_JIRA_CTX_URL+x}" ] || typeset -g +x _JIRA_CTX_URL
     [ -z "${_JIRA_CTX_PID+x}" ] || typeset -g +x _JIRA_CTX_PID
+    [ -z "${_JIRA_CTX_ACCOUNT+x}" ] || typeset -g +x _JIRA_CTX_ACCOUNT
   else
-    export -n JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
+    export -n JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID _JIRA_CTX_ACCOUNT
   fi
 }
 
@@ -989,6 +991,32 @@ jira_adf_to_text() {
     return 10
   }
   [ -z "$_jira_text" ] || printf '%s\n' "$_jira_text"
+}
+
+# Resolve a conta da credencial em uso e a guarda em _JIRA_CTX_ACCOUNT, como {accountId,
+# displayName}. A conta pertence ao contexto: jira_init e a troca de projeto a descartam.
+# Só tem efeito duradouro no shell corrente, nunca dentro de $(...).
+_jira_identity() {
+  local _jira_url _jira_me
+  jira_require_init || return 10
+  [ -z "${_JIRA_CTX_ACCOUNT:-}" ] || return 0
+  _jira_url="$(jira_api_url myself)" || return 10
+  _jira_me="$(_jira_request read '.accountId | type == "string" and length > 0' GET "$_jira_url")" || return $?
+  _jira_me="$(_jira_select '{accountId, displayName}' "$_jira_me" -c)" || return $?
+  [ -z "${ZSH_VERSION:-}" ] || typeset -g _JIRA_CTX_ACCOUNT
+  _JIRA_CTX_ACCOUNT="$_jira_me"
+  _jira_context_unexport
+}
+
+# jira_myself
+# Conta da credencial atual: accountId e displayName, sem email. A primeira chamada no
+# shell corrente consulta o Jira e as seguintes reutilizam a resposta, até jira_init ou a
+# troca de projeto. Dentro de $(...) a resposta já guardada é usada, mas uma nova se perde
+# com o subshell: para guardá-la antes, execute jira_myself >/dev/null. A conta não é
+# exportada nem gravada em arquivo.
+jira_myself() {
+  _jira_identity || return $?
+  printf '%s\n' "$_JIRA_CTX_ACCOUNT"
 }
 
 jira_get_issue() {

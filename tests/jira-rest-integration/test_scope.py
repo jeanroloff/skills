@@ -45,6 +45,7 @@ jira_create_issue DEMO resumo
 jira_edit_issue_file DEMO-1 payload.json
 jira_link_issues DEMO-1 DEMO-2
 jira_fields
+jira_myself
 '''
 
 
@@ -58,7 +59,8 @@ class Scope(Case):
                              (200, {**ISSUE, 'id': '2', 'key': 'DEMO-2'}), (200, {'comments': [], 'total': 0}),
                              (200, {'comments': [], 'total': 0}),
                              (201, {'id': '1'}), (200, {'transitions': []}), (204, None),
-                             (201, {'id': '1', 'key': 'DEMO-3'}), (204, None), (201, None), (200, [])):
+                             (201, {'id': '1', 'key': 'DEMO-3'}), (204, None), (201, None), (200, []),
+                             (200, {'accountId': 'conta-1'})):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):
