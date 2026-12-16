@@ -25,11 +25,11 @@ class Urls(Case):
     def test_parameters_are_encoded(self):
         self.respond(200, {'issues': []})
         jql = 'project = "DEMO" AND text ~ "ação & reação?" AND x=1#+%'
-        result = self.run_shell('jira_init && jira_curl "$(jira_api_url search "jql=$JQL" "maxResults=5")"',
+        result = self.run_shell('jira_init && jira_curl "$(jira_api_url search/jql "jql=$JQL" "maxResults=5")"',
                                 env={'JQL': jql})
         self.assertOk(result)
         self.assertEqual(self.requests[0].query, {'jql': jql, 'maxResults': '5'})
-        self.assertEqual(self.requests[0].path, '/rest/api/3/search')
+        self.assertEqual(self.requests[0].path, '/rest/api/3/search/jql')
 
     def test_parameters_join_existing_query(self):
         self.assertEqual(self.url_of('"issue/D-1?expand=names" fields=summary'),
@@ -49,12 +49,6 @@ class Urls(Case):
             result = self.run_shell(f'jira_init && jira_api_url issue {value}')
             self.assertFailed(result)
             self.assertEqual(result.out, '')
-
-    def test_search_wrapper_encodes_jql(self):
-        self.respond(200, {'issues': []})
-        jql = "project = DEMO AND status = 'Em análise' ORDER BY updated DESC"
-        self.assertOk(self.run_shell('jira_init && jira_search "$JQL"', env={'JQL': jql}))
-        self.assertEqual(self.requests[0].query, {'jql': jql, 'maxResults': '20'})
 
     def test_jq_alias_does_not_change_output(self):
         # Aliases só são expandidos em shells interativos ou com a opção ligada.

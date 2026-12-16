@@ -20,6 +20,8 @@
 #   12       resultado desconhecido: a escrita pode ter sido aplicada. Não repetir
 #            sem antes conferir no Jira
 #   13       leitura respondida com sucesso HTTP, mas corpo inesperado
+#   14       leitura válida, porém menor que a pedida. É o único código diferente
+#            de 0 em que stdout traz dados
 #   30       HTTP 3xx (a camada JSON não segue redirecionamentos)
 #   40 a 99  HTTP 4xx: status = código + 360 (404 vira 44, 429 vira 69)
 #   100 a 125  HTTP 5xx: status = código + 400 (503 vira 103)
@@ -673,6 +675,28 @@ _jira_issue_ref() {
   esac
 }
 
+# _jira_count NOME VALOR
+# Quantidade informada pelo chamador: inteiro de 1 a 999999.
+_jira_count() {
+  local IFS=$' \t\n'
+  case "$2" in
+    '' | *[!0-9]* | 0* | ???????*) _jira_local_error "$1 deve ser um número inteiro entre 1 e 999999." ;;
+  esac
+}
+
+# _jira_field_list LISTA
+# Imprime a lista de campos separada por vírgulas, sem espaços depois delas.
+_jira_field_list() {
+  local IFS=$' \t\n'
+  local _jira_list="${1//, /,}"
+  case "$_jira_list" in
+    '' | *[!A-Za-z0-9_.,*-]* | ,* | *, | *,,*)
+      _jira_local_error "Lista de campos inválida: use IDs separados por vírgula, como summary,customfield_10010."
+      ;;
+    *) printf '%s\n' "$_jira_list" ;;
+  esac
+}
+
 # _jira_payload_check JSON [CONDIÇÃO_JQ]
 # Garante, antes de qualquer envio, que o payload é um único objeto JSON.
 _jira_payload_check() {
@@ -777,19 +801,50 @@ jira_issue_summary() {
     } end' "$_jira_issue"
 }
 
+# _jira_search_page JQL CAMPOS MÁXIMO
+# Lê uma página de /search/jql. Usa GET enquanto a URL completa tiver até 2000
+# caracteres e POST acima disso. A Atlassian recomenda POST para JQL longa, mas não
+# publica o limite: 2000 é uma margem conservadora deste helper.
+_jira_search_page() {
+  local _jira_expected='(.issues | type == "array") and (.nextPageToken | type == "string" or . == null)'
+  local _jira_url _jira_payload
+  if [ "${#1}" -le 2000 ]; then
+    _jira_url="$(jira_api_url search/jql "jql=$1" "fields=$2" "maxResults=$3")" || return 10
+    if [ "${#_jira_url}" -le 2000 ]; then
+      _jira_request read "$_jira_expected" GET "$_jira_url"
+      return $?
+    fi
+  fi
+  _jira_url="$(jira_api_url search/jql)" || return 10
+  # A JQL entra por stdin, sem o limite de tamanho dos argumentos de processo.
+  _jira_payload="$(\jq -Rs --arg fields "$2" --argjson max "$3" \
+    '{jql: .[:-1], fields: ($fields | split(",")), maxResults: $max}' <<<"$1")" || _jira_payload=''
+  _jira_payload_check "$_jira_payload" '.jql | type == "string"' || return 10
+  _jira_request read "$_jira_expected" POST "$_jira_url" "$_jira_payload"
+}
+
+# jira_search JQL [LIMITE] [CAMPOS]
+# Uma única página, com até LIMITE issues (padrão 20), na resposta original da API:
+# issues, isLast e, se houver mais resultados, nextPageToken. Não há total.
+# Devolve 14 se o servidor cortar a página antes do limite ou sinalizar truncamento.
 jira_search() {
-  local IFS=$' \t\n'
   local _jira_jql="${1:-}"
   local _jira_max_results="${2:-20}"
-  local _jira_url
+  local _jira_fields _jira_page _jira_cut
   _jira_required "a consulta JQL" "$_jira_jql" || return 10
-  case "$_jira_max_results" in
-    *[!0-9]*) _jira_local_error "O limite de resultados deve ser um número."; return 10 ;;
-  esac
+  _jira_count "O limite de resultados" "$_jira_max_results" || return 10
+  _jira_fields="$(_jira_field_list "${3:-summary,status,issuetype,priority,assignee,labels,updated}")" || return 10
   jira_require_init || return 10
-  _jira_url="$(jira_api_url search "jql=$_jira_jql" "maxResults=$_jira_max_results")" || return 10
+  _jira_page="$(_jira_search_page "$_jira_jql" "$_jira_fields" "$_jira_max_results")" || return $?
+  _jira_cut="$(_jira_select "
+    (.warnings | type == \"array\" and length > 0) or
+    ((.issues | length) < $_jira_max_results and .isLast != true and
+      (.isLast == false or (.nextPageToken // \"\") != \"\"))" "$_jira_page")" || return $?
 
-  _jira_request read '.issues | type == "array"' GET "$_jira_url"
+  printf '%s\n' "$_jira_page"
+  [ "$_jira_cut" = true ] || return 0
+  printf '%s\n' "Resultado parcial: o Jira devolveu menos issues que o limite pedido, e há mais." >&2
+  return 14
 }
 
 jira_get_comments() {

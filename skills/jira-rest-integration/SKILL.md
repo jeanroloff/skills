@@ -99,7 +99,10 @@ Pesquisar por JQL:
 
 ```bash
 jira_search "project = PROJ AND status = 'In Progress' ORDER BY updated DESC" 20
+jira_search "project = PROJ AND labels = api" 50 "summary,status,customfield_10010"
 ```
+
+`jira_search JQL [limite] [campos]` faz uma única requisição a `/rest/api/3/search/jql` e devolve a resposta original, com `.issues`. Sem o terceiro argumento, pede `summary,status,issuetype,priority,assignee,labels,updated`. Informar só os campos necessários, pelo ID. A API atual não devolve `total`, `startAt` nem `maxResults`, e exige uma JQL com alguma restrição além de `ORDER BY`. Quando há mais resultados, a resposta traz `nextPageToken`. JQL longa é enviada por POST automaticamente, o que continua sendo leitura. O caminho antigo `/rest/api/3/search` foi retirado: não usá-lo nem como alternativa. O índice de busca pode levar de segundos a minutos para refletir uma escrita, então conferir alterações pela leitura da issue, não por JQL.
 
 Buscar comentários:
 
@@ -294,7 +297,7 @@ Ao atualizar `.jira-memories`, preservar entradas existentes, adicionar apenas d
 
 ## Erros Comuns
 
-As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuração) só escrevem em stdout quando a operação deu certo. Em erro, imprimem o diagnóstico em stderr e devolvem um código diferente de zero, então é seguro encadear com `&&`. Decidir pelo código, sem interpretar o texto:
+As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuração) só escrevem em stdout quando a operação deu certo, com a exceção do código `14`. Em erro, imprimem o diagnóstico em stderr e devolvem um código diferente de zero, então é seguro encadear com `&&`. Decidir pelo código, sem interpretar o texto:
 
 | Código | Significado | Conduta |
 |---|---|---|
@@ -302,6 +305,7 @@ As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuraç
 | `11` | Falha de transporte sem efeito no Jira | Pode tentar de novo |
 | `12` | Escrita com resultado desconhecido | Conferir no Jira antes de repetir |
 | `13` | Leitura com corpo inesperado | Não tratar como resultado vazio |
+| `14` | Leitura menor que a pedida, com dados em stdout | Usar os dados como recorte, nunca como conjunto completo |
 | `30` | HTTP 3xx | Conferir `JIRA_URL` |
 | `40` a `99` | HTTP 4xx, status = código + 360 (`404` vira `44`) | Ver a lista abaixo |
 | `100` a `125` | HTTP 5xx, status = código + 400 (`503` vira `103`) | Em escrita, conferir antes de repetir |
