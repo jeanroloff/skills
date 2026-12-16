@@ -40,6 +40,17 @@ class Origin(Case):
             self.assertIn('não permitida', result.err)
         self.assertEqual(self.curl_args, [])
 
+    def test_case_insensitive_matching_cannot_weaken_the_option_list(self):
+        # No curl, -a é booleana e -A consome um valor: confundi-las esconderia um endereço.
+        if self.shell != 'bash':
+            self.skipTest('nocasematch só existe no Bash')
+        result = self.run_shell('jira_init; shopt -s nocasematch; '
+                                'jira_curl -a "$OTHER_URL/x" "$(jira_api_url field)"; echo "$?"; shopt -q nocasematch')
+        self.assertOk(result)
+        self.assertEqual(result.out, '1\n')
+        self.assertIn('nocasematch', result.err)
+        self.assertEqual(self.curl_args, [])
+
     def test_usual_options_still_work(self):
         self.respond(200, 'ok')
         result = self.run_shell(
@@ -147,3 +158,12 @@ class Secrets(Case):
         self.respond(200, {'key': 'DEMO-1', 'fields': {}})
         self.assertOk(self.run_shell('jira_get_issue DEMO-1', cwd=project))
         self.assertEqual(self.requests[0].auth, f'{EMAIL}:{token}')
+
+    def test_context_variables_are_not_created_or_announced(self):
+        result = self.run_shell('_jira_context_unexport; jira_require_init 2>/dev/null; '
+                                'echo "[${JIRA_URL+x}${JIRA_EMAIL+x}${JIRA_API_TOKEN+x}${_JIRA_CTX_ROOT+x}]"',
+                                cwd=self.make_project('vazio', config=False))
+        self.assertEqual(result.out, '[]\n')
+        if self.shell == 'zsh':
+            result = self.run_shell('setopt warn_create_global; jira_init')
+            self.assertEqual((result.code, result.err), (0, ''))

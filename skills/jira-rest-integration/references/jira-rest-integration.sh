@@ -172,7 +172,13 @@ _jira_context_clear() {
 # nenhum subprocesso receba as credenciais.
 _jira_context_unexport() {
   if [ -n "${ZSH_VERSION:-}" ]; then
-    typeset -g +x JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
+    # No Zsh, typeset criaria as variáveis que ainda não existem.
+    [ -z "${JIRA_URL+x}" ] || typeset -g +x JIRA_URL
+    [ -z "${JIRA_EMAIL+x}" ] || typeset -g +x JIRA_EMAIL
+    [ -z "${JIRA_API_TOKEN+x}" ] || typeset -g +x JIRA_API_TOKEN
+    [ -z "${_JIRA_CTX_ROOT+x}" ] || typeset -g +x _JIRA_CTX_ROOT
+    [ -z "${_JIRA_CTX_URL+x}" ] || typeset -g +x _JIRA_CTX_URL
+    [ -z "${_JIRA_CTX_PID+x}" ] || typeset -g +x _JIRA_CTX_PID
   else
     export -n JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
   fi
@@ -201,6 +207,9 @@ jira_init() {
     _jira_url="${_jira_url%/}"
   done
 
+  # Declaração explícita, para não gerar avisos sob WARN_CREATE_GLOBAL no Zsh.
+  [ -z "${ZSH_VERSION:-}" ] ||
+    typeset -g JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
   # read com heredoc não expõe o valor em xtrace, ao contrário de uma atribuição.
   IFS= read -r JIRA_EMAIL <<JIRA_VALUE
 $(jira_config_value JIRA_EMAIL "$_jira_file")
@@ -269,7 +278,15 @@ _jira_url_origin() {
 _jira_curl_check_args() {
   local _jira_origin _jira_arg _jira_flags _jira_flag _jira_target _jira_refused
   local _jira_targets=0
-  _jira_origin="$(_jira_url_origin "$JIRA_URL")" || return 1
+  # Com nocasematch, o case do Bash confundiria -n com -N e -a com -A.
+  if [ -n "${BASH_VERSION:-}" ] && shopt -q nocasematch; then
+    printf '%s\n' "jira_curl não funciona com a opção nocasematch do Bash ligada." >&2
+    return 1
+  fi
+  _jira_origin="$(_jira_url_origin "$JIRA_URL")" || {
+    printf '%s\n' "JIRA_URL não tem uma origem https válida." >&2
+    return 1
+  }
 
   while [ "$#" -gt 0 ]; do
     _jira_arg="$1"
