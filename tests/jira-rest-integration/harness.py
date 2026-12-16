@@ -42,6 +42,9 @@ SHELLS = {'bash': ['/bin/bash', '--noprofile', '--norc'], 'zsh': ['/bin/zsh', '-
 EMAIL = 'pessoa.ficticia@exemplo.test'
 TOKEN = 'sentinela-SEGREDO-0123456789'
 BASIC = base64.b64encode(f'{EMAIL}:{TOKEN}'.encode()).decode()
+# Só serve para encerrar um caso travado. Fica bem acima do tempo normal de um caso,
+# de poucos segundos, para que uma máquina ocupada não reprove a suíte.
+CASE_TIMEOUT = 300
 
 _case_ids = itertools.count(1)
 
@@ -318,7 +321,7 @@ class Case(unittest.TestCase):
         prelude = 'source "$HELPER" || exit 99\n' if source else ''
         process = subprocess.run([*SHELLS[self.shell], '-c', prelude + script],
                                  cwd=cwd or self.project, env=full_env, input=stdin,
-                                 capture_output=True, timeout=30)
+                                 capture_output=True, timeout=CASE_TIMEOUT)
         return Result(process)
 
     def recorded(self, kind, tool='*'):
