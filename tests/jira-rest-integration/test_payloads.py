@@ -52,7 +52,7 @@ class Payloads(Case):
                          'jira_comments_all', 'jira_comments_all D-1 x', 'jira_comments_all D-1 5 0',
                          'jira_issue_state D-1 "*all"', 'jira_issue_state D-1 "labels,-summary"',
                          'jira_list_transitions', 'jira_transition_names', 'jira_search', 'jira_search " "',
-                         'jira_search "project = D" dez'):
+                         'jira_search "project = D" dez', 'jira_assign', 'jira_assign D-1', 'jira_assign D-1 ""'):
                 self.refused(call, setup=setup)
 
     def test_issue_reference_cannot_change_the_path(self):

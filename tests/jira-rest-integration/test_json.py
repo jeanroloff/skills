@@ -151,5 +151,5 @@ class Json(Case):
 
     def test_exit_code_mapping(self):
         result = self.run_shell('for s in 302 400 408 429 459 499 500 525 599; do _jira_http_exit $s; echo $?; done;'
-                                'for c in 12 48 100 125 10 11 13 44 69; do _jira_exit_is_uncertain $c && echo $c; done; :')
-        self.assertEqual(result.out.split(), '30 40 48 69 99 99 100 125 125 12 48 100 125'.split())
+                                'for c in 12 15 48 100 125 10 11 13 14 44 69; do _jira_exit_is_uncertain $c && echo $c; done; :')
+        self.assertEqual(result.out.split(), '30 40 48 69 99 99 100 125 125 12 15 48 100 125'.split())

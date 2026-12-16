@@ -23,6 +23,8 @@
 #   13       leitura respondida com sucesso HTTP, mas corpo inesperado
 #   14       leitura válida, porém menor que a pedida. É o único código diferente
 #            de 0 em que stdout traz dados
+#   15       escrita aceita pelo Jira, mas a releitura falhou ou mostrou outro valor.
+#            Não repetir sem antes conferir no Jira
 #   30       HTTP 3xx (a camada JSON não segue redirecionamentos)
 #   40 a 99  HTTP 4xx: status = código + 360 (404 vira 44, 429 vira 69)
 #   100 a 125  HTTP 5xx: status = código + 400 (503 vira 103)
@@ -499,7 +501,7 @@ _jira_http_exit() {
 # Verdadeiro se, depois deste código, uma escrita pode ter sido aplicada. Inclui
 # 408 e 5xx: o servidor ou um intermediário pode ter falhado após processá-la.
 _jira_exit_is_uncertain() {
-  [ "$1" -eq 12 ] || [ "$1" -eq 48 ] || { [ "$1" -ge 100 ] && [ "$1" -le 125 ]; }
+  [ "$1" -eq 12 ] || [ "$1" -eq 15 ] || [ "$1" -eq 48 ] || { [ "$1" -ge 100 ] && [ "$1" -le 125 ]; }
 }
 
 # Extrai do corpo de erro as mensagens do Jira, sem caracteres de controle, emails
@@ -1482,6 +1484,92 @@ jira_add_comment() {
   _jira_payload_check "$_jira_payload" '.body.content | length > 0' || return 10
 
   _jira_request write 'has("id")' POST "$_jira_url" "$_jira_payload"
+}
+
+# _jira_step ETAPA SITUAÇÃO CÓDIGO [EXTRAS]
+# Resultado de uma etapa em uma linha JSON. EXTRAS é um objeto JSON cujos campos são
+# acrescentados. Só usa printf: o resultado de uma escrita sai mesmo que o jq falhe.
+#   pending  ainda não executada      skipped  desnecessária, nada foi enviado
+#   done     aplicada e conferida     failed   recusada ou impedida, sem efeito
+#   uncertain  pode ter sido aplicada, e a conferência não resolveu a dúvida
+_jira_step() {
+  local _jira_extra="${4:-}"
+  _jira_extra="${_jira_extra#\{}"
+  _jira_extra="${_jira_extra%\}}"
+  printf '{"step":"%s","state":"%s","code":%s%s}\n' "$1" "$2" "$3" "${_jira_extra:+,$_jira_extra}"
+}
+
+# _jira_account_ref VALOR
+# Só aceita me ou um accountId. null e -1 têm significado próprio na API (remover o
+# responsável e atribuir ao padrão do projeto) e por isso são recusados.
+_jira_account_ref() {
+  local IFS=$' \t\n'
+  case "$1" in
+    '' | [!A-Za-z0-9]* | *[!A-Za-z0-9:._-]* | [Nn][Uu][Ll][Ll] | [Nn][Oo][Nn][Ee])
+      _jira_local_error "Informe o responsável: me ou um accountId."
+      ;;
+  esac
+}
+
+# _jira_account_id me|ACCOUNT_ID
+# Imprime o accountId. Com me, exige _jira_identity antes, no shell corrente.
+_jira_account_id() {
+  if [ "$1" = me ]; then
+    _jira_select .accountId "$_JIRA_CTX_ACCOUNT" -r
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# _jira_assign_step ACCOUNT_ID ESTADO
+# Atribui a issue de ESTADO (saída de jira_issue_state) e imprime a etapa. O estado é
+# relido depois do envio. Se o envio terminou sem resposta conclusiva, a releitura pode
+# comprovar a atribuição, mas nunca leva a um novo envio.
+_jira_assign_step() {
+  local _jira_account="$1" _jira_state="$2"
+  local _jira_key _jira_current _jira_extra _jira_url _jira_payload _jira_code=0
+  _jira_key="$(_jira_select .key "$_jira_state" -r)" || return $?
+  _jira_current="$(_jira_select '.assignee.accountId // ""' "$_jira_state" -r)" || return $?
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_extra="$(_jira_select '{key, accountId: $account, previous: .assignee.accountId}' \
+    "$_jira_state" -c --arg account "$_jira_account")" || return $?
+  if [ "$_jira_current" = "$_jira_account" ]; then
+    _jira_step assign skipped 0 "$_jira_extra"
+    return 0
+  fi
+  _jira_url="$(jira_api_url "issue/$_jira_key/assignee")" || return 10
+  _jira_payload="$(\jq -n --arg account "$_jira_account" '{accountId: $account}')" || _jira_payload=''
+  _jira_payload_check "$_jira_payload" '.accountId | type == "string" and length > 0' || return 10
+
+  _jira_request write empty PUT "$_jira_url" "$_jira_payload" >/dev/null || _jira_code=$?
+  [ "$_jira_code" -eq 0 ] || _jira_exit_is_uncertain "$_jira_code" || return "$_jira_code"
+  _jira_current=''
+  _jira_state="$(jira_issue_state "$_jira_key")" &&
+    _jira_current="$(_jira_select '.assignee.accountId // ""' "$_jira_state" -r)"
+  if [ "$_jira_current" = "$_jira_account" ]; then
+    [ "$_jira_code" -eq 0 ] ||
+      printf '%s\n' "A releitura confirmou a atribuição em $_jira_key." >&2
+    _jira_step assign 'done' 0 "$_jira_extra"
+    return 0
+  fi
+  [ "$_jira_code" -ne 0 ] || _jira_code=15
+  printf '%s\n' "A releitura não confirmou a atribuição em $_jira_key. Confira no Jira antes de repetir." >&2
+  return "$_jira_code"
+}
+
+# jira_assign CHAVE me|ACCOUNT_ID
+# Atribui a issue e confere o responsável por releitura. Se ele já for o pedido, não
+# envia nada. A saída é uma etapa (ver _jira_step) com state done ou skipped, key,
+# accountId e previous, o responsável anterior. Nunca remove a atribuição.
+jira_assign() {
+  local _jira_account _jira_state
+  _jira_issue_ref "${1:-}" || return 10
+  _jira_account_ref "${2:-}" || return 10
+  jira_require_init || return 10
+  [ "$2" != me ] || _jira_identity || return $?
+  _jira_account="$(_jira_account_id "$2")" || return $?
+  _jira_state="$(jira_issue_state "$1")" || return $?
+  _jira_assign_step "$_jira_account" "$_jira_state"
 }
 
 jira_list_transitions() {

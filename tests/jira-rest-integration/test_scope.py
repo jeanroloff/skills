@@ -1,5 +1,6 @@
 """Carregar e usar o helper não altera o estado do shell chamador."""
 from harness import Case
+from test_assign import issue as assigned
 from test_transport import ISSUE
 
 # Imprime variáveis, opções, traps e diretório em formato comparável. As variáveis
@@ -46,6 +47,7 @@ jira_edit_issue_file DEMO-1 payload.json
 jira_link_issues DEMO-1 DEMO-2
 jira_fields
 jira_myself
+jira_assign DEMO-1 me
 '''
 
 
@@ -60,7 +62,8 @@ class Scope(Case):
                              (200, {'comments': [], 'total': 0}),
                              (201, {'id': '1'}), (200, {'transitions': []}), (204, None),
                              (201, {'id': '1', 'key': 'DEMO-3'}), (204, None), (201, None), (200, []),
-                             (200, {'accountId': 'conta-1'})):
+                             (200, {'accountId': 'conta-1'}),
+                             (200, ISSUE), (204, None), (200, assigned('conta-1'))):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):

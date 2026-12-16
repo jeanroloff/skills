@@ -334,6 +334,12 @@ class Case(unittest.TestCase):
         path = self.log / 'sleeps'
         return [int(v) for v in path.read_text().split()] if path.exists() else []
 
+    @property
+    def writes(self):
+        """Requisições recebidas que alteram dados. POST de pesquisa é leitura."""
+        return [r for r in self.requests if r.method != 'GET'
+                and not r.path.endswith(('/search/jql', '/issue/bulkfetch'))]
+
     # Asserções compartilhadas ---------------------------------------------
 
     def assertOk(self, result):

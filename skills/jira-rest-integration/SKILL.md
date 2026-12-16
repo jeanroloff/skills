@@ -61,7 +61,7 @@ jira_init
 7. Ao criar issues, aplicar o destino padrão de board registrado em `.jira-memories`: depois da criação pela API core, adicioná-las pela Agile REST API e verificar o resultado, salvo se o usuário pedir Backlog ou outro board. Não assumir que status ou rank, isoladamente, removem uma issue do Backlog.
 8. Preferir respostas resumidas, com chave da issue, título, status, links e próximos passos.
 
-Operações de escrita incluem criar issue, editar campos, comentar, vincular issues, transicionar status e adicionar/mover issues para um board.
+Operações de escrita incluem criar issue, editar campos, atribuir, comentar, vincular issues, transicionar status e adicionar/mover issues para um board.
 
 ## Otimização Do Uso Diário
 
@@ -153,6 +153,14 @@ Adicionar comentário, após confirmação:
 ```bash
 jira_add_comment PROJ-123 "Comentário aqui"
 ```
+
+Atribuir, após confirmação, a uma conta pelo `accountId` ou à conta da credencial com `me`:
+
+```bash
+jira_assign PROJ-123 me
+```
+
+A função lê o responsável atual e não envia nada se ele já for o pedido (`state: "skipped"`). Depois de enviar, relê a issue e só devolve `state: "done"` com a atribuição confirmada. `previous` traz o responsável anterior. Ela não remove responsáveis: argumento ausente, `null` ou `-1` é erro. Não usar nome ou email no lugar do `accountId`.
 
 Listar transitions:
 
@@ -375,13 +383,14 @@ As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuraç
 | `12` | Escrita com resultado desconhecido | Conferir no Jira antes de repetir |
 | `13` | Leitura com corpo inesperado | Não tratar como resultado vazio |
 | `14` | Leitura menor que a pedida, com dados em stdout | Usar os dados como recorte, nunca como conjunto completo |
+| `15` | Escrita aceita, mas a releitura falhou ou mostrou outro valor | Conferir no Jira antes de repetir |
 | `30` | HTTP 3xx | Conferir `JIRA_URL` |
 | `40` a `99` | HTTP 4xx, status = código + 360 (`404` vira `44`) | Ver a lista abaixo |
 | `100` a `125` | HTTP 5xx, status = código + 400 (`503` vira `103`) | Em escrita, conferir antes de repetir |
 
 Os limites de tempo são variáveis opcionais do shell, em segundos, e não pertencem ao `.jira-integration`: `JIRA_CONNECT_TIMEOUT` (conexão, padrão 10), `JIRA_MAX_TIME` (requisição JSON completa, padrão 60) e `JIRA_STALL_TIMEOUT` (transferência parada, padrão 60). Exemplo: `JIRA_MAX_TIME=120 jira_fields`. Downloads por `jira_curl` não têm limite total, e opções como `--max-time` passadas a ele prevalecem. Tempo esgotado na conexão devolve `11`. Depois do envio de uma escrita, devolve `12`.
 
-Em `429` ou `503` com `Retry-After`, o helper repete sozinho apenas leituras, com espera crescente, até `JIRA_MAX_ATTEMPTS` tentativas (padrão 4, e 1 desliga) e `JIRA_RETRY_BUDGET` segundos de espera somada (padrão 60). Criação, edição, comentário, vínculo e transição nunca são repetidos: em `69` (HTTP 429), aguardar o tempo informado em stderr e só então decidir. Não criar laços de repetição por fora. A repetição exige curl 7.84 ou superior.
+Em `429` ou `503` com `Retry-After`, o helper repete sozinho apenas leituras, com espera crescente, até `JIRA_MAX_ATTEMPTS` tentativas (padrão 4, e 1 desliga) e `JIRA_RETRY_BUDGET` segundos de espera somada (padrão 60). Criação, edição, atribuição, comentário, vínculo e transição nunca são repetidos: em `69` (HTTP 429), aguardar o tempo informado em stderr e só então decidir. Não criar laços de repetição por fora. A repetição exige curl 7.84 ou superior.
 
 `jira_curl` é transporte bruto: um erro HTTP devolve `0`, a menos que o chamador use `--fail`. Em chamadas manuais, conferir o status com `-w`.
 
