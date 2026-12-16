@@ -8,6 +8,7 @@
 #
 # Variáveis temporárias são locais e usam o prefixo _jira_, porque o Zsh reserva
 # nomes como path e status. Só JIRA_URL, JIRA_EMAIL e JIRA_API_TOKEN são publicadas.
+# A barra em \jq ignora aliases interativos, como jq='jq -C'.
 
 jira_project_root() {
   git rev-parse --show-toplevel 2>/dev/null || pwd
@@ -92,16 +93,62 @@ user = "$JIRA_EMAIL:$JIRA_API_TOKEN"
 JIRA_CURL_CONFIG
 }
 
+# _jira_build_url PREFIXO_DA_API [CAMINHO] [nome=valor ...]
+# Une JIRA_URL, prefixo e caminho com uma única barra e codifica os parâmetros.
+# No caminho, só são codificados os caracteres que nunca são válidos em uma URL,
+# então sequências %XX, ? e & já presentes são mantidas.
+_jira_build_url() {
+  local _jira_base="$JIRA_URL"
+  local _jira_prefix="${1:-}"
+  local _jira_path="${2:-}"
+  local _jira_param _jira_suffix
+  [ "$#" -lt 2 ] || shift
+  [ "$#" -eq 0 ] || shift
+
+  for _jira_param in "$@"; do
+    case "$_jira_param" in
+      [[:alnum:]_]*=*) ;;
+      *)
+        printf '%s\n' "Parâmetro de URL inválido: use nome=valor." >&2
+        return 1
+        ;;
+    esac
+  done
+
+  _jira_suffix="$(\jq -rn --arg path "$_jira_path" '
+    ($path | sub("^/+"; "") | explode | map(. as $code |
+      if . < 33 or . > 126 or ([34, 35, 60, 62, 91, 92, 93, 94, 96, 123, 124, 125] | index($code))
+      then [.] | implode | @uri
+      else [.] | implode
+      end) | join("")) as $endpoint |
+    ($ARGS.positional | map(split("=") | (.[0] | @uri) + "=" + (.[1:] | join("=") | @uri))
+      | join("&")) as $query |
+    (if $endpoint == "" then "" else "/" + $endpoint end) +
+    (if $query == "" then ""
+     elif ($endpoint | contains("?")) then "&" + $query
+     else "?" + $query
+     end)
+  ' --args "$@")" || {
+    printf '%s\n' "Não foi possível montar a URL do Jira." >&2
+    return 1
+  }
+
+  while [ "${_jira_base%/}" != "$_jira_base" ]; do
+    _jira_base="${_jira_base%/}"
+  done
+  printf '%s%s%s\n' "$_jira_base" "$_jira_prefix" "$_jira_suffix"
+}
+
+# jira_api_url [CAMINHO] [nome=valor ...]
+# Sem argumentos, devolve a base da API core sem barra final.
 jira_api_url() {
   jira_require_init || return 1
 
-  local _jira_path="$1"
-  _jira_path="${_jira_path#/}"
-  printf '%s/rest/api/3/%s\n' "$JIRA_URL" "$_jira_path"
+  _jira_build_url /rest/api/3 "$@"
 }
 
 jira_adf_text() {
-  jq -n --arg text "$1" '{
+  \jq -n --arg text "$1" '{
     version: 1,
     type: "doc",
     content: [{
@@ -117,14 +164,14 @@ jira_get_issue() {
 
   jira_curl \
     -H "Accept: application/json" \
-    "$(jira_api_url "issue/$_jira_issue_key?expand=$_jira_expand")"
+    "$(jira_api_url "issue/$_jira_issue_key" "expand=$_jira_expand")"
 }
 
 jira_issue_summary() {
   local _jira_issue_key="$1"
 
   jira_get_issue "$_jira_issue_key" |
-    jq '{
+    \jq '{
       key,
       summary: .fields.summary,
       status: .fields.status.name,
@@ -140,11 +187,9 @@ jira_search() {
   local _jira_jql="$1"
   local _jira_max_results="${2:-20}"
 
-  jira_curl -G \
+  jira_curl \
     -H "Accept: application/json" \
-    --data-urlencode "jql=$_jira_jql" \
-    --data-urlencode "maxResults=$_jira_max_results" \
-    "$(jira_api_url search)"
+    "$(jira_api_url search "jql=$_jira_jql" "maxResults=$_jira_max_results")"
 }
 
 jira_get_comments() {
@@ -159,7 +204,7 @@ jira_add_comment() {
   local _jira_issue_key="$1"
   local _jira_comment_text="$2"
 
-  jq -n --argjson body "$(jira_adf_text "$_jira_comment_text")" '{body: $body}' |
+  \jq -n --argjson body "$(jira_adf_text "$_jira_comment_text")" '{body: $body}' |
     jira_curl -X POST \
       -H "Accept: application/json" \
       -H "Content-Type: application/json" \
@@ -179,14 +224,14 @@ jira_transition_names() {
   local _jira_issue_key="$1"
 
   jira_list_transitions "$_jira_issue_key" |
-    jq '.transitions[] | {id, name}'
+    \jq '.transitions[] | {id, name}'
 }
 
 jira_transition_issue() {
   local _jira_issue_key="$1"
   local _jira_transition_id="$2"
 
-  jq -n --arg id "$_jira_transition_id" '{transition: {id: $id}}' |
+  \jq -n --arg id "$_jira_transition_id" '{transition: {id: $id}}' |
     jira_curl -X POST \
       -H "Accept: application/json" \
       -H "Content-Type: application/json" \
@@ -200,7 +245,7 @@ jira_create_issue() {
   local _jira_issue_type="${3:-Task}"
   local _jira_description="${4:-}"
 
-  jq -n \
+  \jq -n \
     --arg project "$_jira_project_key" \
     --arg summary "$_jira_summary" \
     --arg issue_type "$_jira_issue_type" \
@@ -236,7 +281,7 @@ jira_link_issues() {
   local _jira_outward_issue="$2"
   local _jira_link_type="${3:-Relates}"
 
-  jq -n \
+  \jq -n \
     --arg type "$_jira_link_type" \
     --arg inward "$_jira_inward_issue" \
     --arg outward "$_jira_outward_issue" \

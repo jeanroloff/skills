@@ -77,6 +77,12 @@ Não confiar cegamente em memória quando houver sinal de divergência: erro `40
 
 ## Operações REST
 
+Monte URLs sempre com `jira_api_url [CAMINHO] [nome=valor ...]`, entre aspas. A função aceita caminho com ou sem barra inicial e codifica cada parâmetro. Sem argumentos, devolve a base `/rest/api/3` sem barra final. Uma URL escrita à mão com `?` e sem aspas é expandida como curinga pelo Zsh:
+
+```bash
+jira_curl "$(jira_api_url "issue/PROJ-123" "fields=summary,status")"
+```
+
 Buscar issue:
 
 ```bash
