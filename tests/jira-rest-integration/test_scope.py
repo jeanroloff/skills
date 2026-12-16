@@ -63,6 +63,8 @@ jira_board_places 7 DEMO-1
 jira_move_to_board 7 DEMO-1
 jira_move_to_backlog 7 DEMO-1
 jira_create_and_place nova.json --backlog
+jira_create_fields DEMO Task
+jira_edit_fields DEMO-1
 '''
 
 
@@ -89,7 +91,9 @@ class Scope(Case):
                              (201, {'id': '1', 'key': 'DEMO-3'}),
                              (200, {'id': 7, 'type': 'kanban'}), (200, {'issues': [ISSUE]}), (200, {'issues': [ISSUE]}),
                              (200, {'issues': []}), *MOVE, *MOVE[:4],
-                             EMPTY, (201, {'id': '10001', 'key': 'DEMO-1'})):
+                             EMPTY, (201, {'id': '10001', 'key': 'DEMO-1'}),
+                             (200, {'issueTypes': [{'id': '10', 'name': 'Task'}], 'total': 1}),
+                             (200, {'fields': [], 'total': 0}), (200, {'fields': {}})):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):

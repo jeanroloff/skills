@@ -51,6 +51,15 @@ FLOW = {'10000': [(21, 'Start Progress', DOING)], '10001': [(31, 'Send to review
         '10002': [(41, 'Finish', DONE)], '10003': []}
 
 
+def meta(name, required=False, **extra):
+    return {'fieldId': name, 'key': name, 'name': name, 'required': required, 'hasDefaultValue': False,
+            'operations': ['set'], 'schema': {'type': 'string'}, **extra}
+
+
+SCREEN = [meta('summary', True), meta('labels'), meta('customfield_10016', schema={'type': 'number'}),
+          meta('customfield_10010', schema={'type': 'option'}, allowedValues=[{'id': '1', 'value': 'Opção'}])]
+
+
 class Tenant(Site):
     """Projeto PROJ com board 7: PROJ-123 e PROJ-124 no backlog, PROJ-130 e PROJ-456 no board."""
 
@@ -92,6 +101,10 @@ class Tenant(Site):
             return 201, None, False
         if path == '/rest/api/3/field':
             return 200, [{'id': 'summary', 'name': 'Summary'}, {'id': 'customfield_10016', 'name': 'Story point estimate'}], False
+        if path.startswith('/rest/api/3/issue/createmeta/PROJ/issuetypes'):
+            if parts[-1] == 'issuetypes':
+                return 200, {'issueTypes': [{'id': '10', 'name': 'Task'}, {'id': '11', 'name': 'Bug'}], 'total': 2}, False
+            return 200, {'fields': SCREEN, 'total': len(SCREEN)}, False
         if path.startswith('/rest/api/3/attachment/content/'):
             return 200, 'conteúdo do anexo', False
         if path.startswith('/rest/api/3/issue/') and parts[5] in self.issues:
@@ -121,6 +134,8 @@ class Tenant(Site):
                 return 204, None, False
             return 200, {'transitions': [{'id': str(n), 'name': name, 'to': to, 'hasScreen': False, 'fields': {}}
                                          for n, name, to in options]}, False
+        if kind == 'editmeta':
+            return 200, {'fields': {m['key']: m for m in SCREEN}}, False
         if kind == 'assignee':
             item['assignee'] = request.json['accountId']
             return 204, None, False

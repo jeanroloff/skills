@@ -163,6 +163,30 @@ jira_create_and_place --plan nova-issue.json --defaults "$padroes"
 
 Omita `assignee` e `board` quando não existirem na memória. Chave desconhecida é erro, para que um nome trocado não faça um padrão sumir em silêncio. O que estiver no arquivo da issue, mesmo vazio, e `--board` ou `--backlog` prevalecem sobre os padrões.
 
+## Memória ou consulta
+
+Use primeiro o que o pedido e a memória já respondem. Consulte só o que faltar, e uma vez por tarefa.
+
+| Você precisa de | Na memória | Se faltar ou houver dúvida |
+|---|---|---|
+| ID de um campo pelo nome | `custom_fields` | `jira_fields`, a lista global do site |
+| Campos obrigatórios e valores aceitos na criação | não guarde | `jira_create_fields PROJETO TIPO` |
+| Saber se um campo pode ser editado nesta issue | não guarde | `jira_edit_fields CHAVE CAMPOS` |
+| Tipos de issue do projeto | `issue_types` | `jira_create_fields` com o nome do tipo: se ele não existir, a mensagem lista os disponíveis |
+| Transição | `transitions` | `jira_transition_to` já consulta a lista quando `--known` não serve |
+
+A lista global não prova que um campo exista no projeto nem que seja editável. Confirme no contexto quando o campo for personalizado e ainda não tiver sido usado naquele projeto e tipo, ou depois de um `400` que cite um campo:
+
+```bash
+jira_create_fields PROJ Task
+jira_create_fields PROJ 10 "customfield_10010,labels"
+jira_edit_fields PROJ-123 "customfield_10016"
+```
+
+Cada campo traz `id`, `required`, `hasDefault`, `type`, `operations` e `allowed`, com os valores aceitos. Sem a lista de campos, os opcionais mostram só `allowedCount`, a quantidade de valores. Um campo pedido que não está na tela aparece em `notFound`, com código `14`: não o envie. Se `notFound` estiver vazio e `complete` for `false`, a própria lista veio cortada. Para escrever, inclua todo campo com `required: true` e `hasDefault: false`.
+
+A memória é confiável até um sinal em contrário: `400` ou `404` em uma operação que a usou, aviso de ID obsoleto, status diferente do esperado ou mudança de workflow. Nesse caso, consulte o Jira, conclua com o dado atual e proponha a correção. Sem `validated_at`, ou com data de mais de 90 dias, não descarte o arquivo: prefira `jira_advance_issue --plan` a uma transição direta com `--known`.
+
 ## Cenários
 
 | Situação | O que fazer ou esperar |

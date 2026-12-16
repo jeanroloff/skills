@@ -47,7 +47,8 @@
 # recorte por definição. O código 14 significa que veio menos: o servidor parou antes,
 # ou foi atingido o limite padrão, que ninguém pediu. Quando uma página falha, nada
 # vai para stdout e o código é o da falha, como nas demais.
-# jira_issue_context e jira_issues_context seguem a mesma regra.
+# jira_issue_context, jira_issues_context, jira_create_fields e jira_edit_fields seguem a
+# mesma regra do código 14.
 #
 # Os fluxos com relatório (jira_advance_issue, jira_create_and_place, jira_move_to_board,
 # jira_move_to_backlog e os planos) são a exceção à regra "erro = stdout
@@ -853,7 +854,7 @@ _jira_payload_check() {
 # preserva documentos ADF com listas, links, menções e blocos de código. Com
 # transition, são os campos que acompanham uma transição, sem escolher qual. Com create,
 # projeto, tipo e resumo são obrigatórios. Os demais campos obrigatórios variam por
-# projeto, e o Jira os aponta ao recusar a criação.
+# projeto: jira_create_fields os lista, e o Jira os aponta ao recusar a criação.
 _jira_payload_file() {
   local IFS=$' \t\n'
   local _jira_file="$1" _jira_kind="${2:-edit}" _jira_payload _jira_problem
@@ -942,6 +943,7 @@ def refers($ref): . as $real |
   else ($ref | fold) == ($real.name | fold) end;
 # Texto do Jira em mensagens: uma linha, sem caracteres de controle.
 def shown: tostring | gsub("[[:cntrl:]]+"; " ") | .[:80];
+def allowed: [.allowedValues[] | if type == "object" then {id, name: (.name // .value)} else . end];
 # Opção de transição. O id é da transição. O status de destino tem o próprio id, em to.
 def option:
   {id: (.id | tostring), name, to: (.to | if . == null then null else status | .id |= tostring end),
@@ -949,9 +951,23 @@ def option:
   if (.fields | type) != "object" then {} else
     {fields: [.fields | to_entries[] | .value.name as $name |
       {id: .key, name: $name, required: (.value.required == true), hasDefault: (.value.hasDefaultValue == true)} +
-      if (.value.allowedValues | type) != "array" then {}
-      else {allowed: [.value.allowedValues[] | if type == "object" then {id, name: (.name // .value)} else . end]} end]}
+      if (.value.allowedValues | type) != "array" then {} else {allowed: (.value | allowed)} end]}
   end;
+# Campo de uma tela de criação ou edição. Sem $names, só os obrigatórios trazem os valores
+# aceitos, e os demais só a quantidade deles.
+def screen_field($id; $names): {id: $id, name, required: (.required == true), hasDefault: (.hasDefaultValue == true),
+    type: .schema.type} +
+  (if .schema.items then {items: .schema.items} else {} end) +
+  (if (.operations | type) == "array" then {operations} else {} end) +
+  if (.allowedValues | type) != "array" then {}
+  elif $names != "" or .required == true then {allowed: allowed}
+  else {allowedCount: (.allowedValues | length)} end;
+# Entrada: lista de {id, meta}. $whole diz se a listagem veio inteira.
+def screen($names; $whole):
+  (if $names == "" then null else $names | split(",") end) as $asked |
+  [.[] | select($asked == null or (.id as $id | $asked | index($id))) | .id as $id | .meta | screen_field($id; $names)] as $fields |
+  (($asked // []) - ($fields | map(.id))) as $missing |
+  {fields: $fields, notFound: $missing, complete: ($whole and $missing == [])};
 # Valor original dos campos de uma lista separada por vírgulas.
 def requested($names):
   ($names | split(",")) as $list |
@@ -1439,28 +1455,35 @@ jira_get_comments() {
 # _jira_comments CHAVE ORDEM LIMITE LIMITE_PEDIDO PÁGINA
 # Percorre as páginas de comentários até o fim ou até LIMITE.
 _jira_comments() {
+  _jira_issue_ref "$1" || return 10
+  _jira_count "O limite de comentários" "$3" || return 10
+  _jira_count "O tamanho da página" "$5" || return 10
+  jira_require_init || return 10
+  _jira_offset_pages comments "$3" "$4" "$5" "issue/$1/comment" "orderBy=$2"
+}
+
+# _jira_offset_pages NOME LIMITE LIMITE_PEDIDO TAMANHO CAMINHO [nome=valor ...]
+# Percorre uma listagem da API core paginada por startAt e total, com os itens em NOME, e
+# monta o objeto descrito no início do arquivo.
+_jira_offset_pages() {
   local IFS=$' \t\n'
-  local _jira_limit="$3" _jira_size="$5"
+  local _jira_name="$1" _jira_limit="$2" _jira_asked="$3" _jira_size="$4" _jira_path="$5"
   local _jira_url _jira_page _jira_step _jira_new _jira_dropped _jira_read _jira_rest _jira_total _jira_chunk
   local _jira_seen='{}' _jira_items='' _jira_stopped='' _jira_first_total=''
   local _jira_start=0 _jira_count=0 _jira_pages=0
   local _jira_newline='
 '
-  _jira_issue_ref "$1" || return 10
-  _jira_count "O limite de comentários" "$_jira_limit" || return 10
-  _jira_count "O tamanho da página" "$_jira_size" || return 10
-  jira_require_init || return 10
+  shift 5
   [ "$_jira_size" -le "$_jira_limit" ] || _jira_size="$_jira_limit"
 
   while [ -z "$_jira_stopped" ]; do
-    _jira_url="$(jira_api_url "issue/$1/comment" "orderBy=$2" "maxResults=$_jira_size" \
-      "startAt=$_jira_start")" || return 10
-    _jira_page="$(_jira_request read '(.comments | type == "array") and (.total | type == "number")' \
+    _jira_url="$(jira_api_url "$_jira_path" "$@" "maxResults=$_jira_size" "startAt=$_jira_start")" || return 10
+    _jira_page="$(_jira_request read "(.$_jira_name | type == \"array\") and (.total | type == \"number\")" \
       GET "$_jira_url")" || {
       _jira_interrupted "$?" "$_jira_pages"
       return $?
     }
-    _jira_step="$(_jira_page_items comments "$((_jira_limit - _jira_count))" "$_jira_seen" "$_jira_page")" || return $?
+    _jira_step="$(_jira_page_items "$_jira_name" "$((_jira_limit - _jira_count))" "$_jira_seen" "$_jira_page")" || return $?
     {
       read -r _jira_new _jira_dropped _jira_read _jira_rest _jira_rest _jira_total
       IFS= read -r _jira_rest
@@ -1477,7 +1500,7 @@ _jira_comments() {
     if [ "$_jira_dropped" -gt 0 ]; then
       _jira_stopped=limit
     elif [ "$_jira_start" -ge "$_jira_total" ]; then
-      # Se a lista encolheu durante a leitura, as posições mudaram e um comentário
+      # Se a lista encolheu durante a leitura, as posições mudaram e um item
       # pode ter sido pulado. Faltando itens, também não há como afirmar o fim.
       if [ "$_jira_count" -ge "$_jira_total" ] && [ "$_jira_total" -ge "$_jira_first_total" ]; then
         _jira_stopped=end
@@ -1491,7 +1514,8 @@ _jira_comments() {
     fi
   done
 
-  _jira_collection comments "$_jira_limit" "$4" "$_jira_stopped" "$_jira_pages" "$_jira_items" "$_jira_total"
+  _jira_collection "$_jira_name" "$_jira_limit" "$_jira_asked" "$_jira_stopped" "$_jira_pages" "$_jira_items" \
+    "$_jira_total"
 }
 
 # jira_recent_comments CHAVE [N]
@@ -2303,12 +2327,88 @@ jira_link_issues() {
   _jira_request write empty POST "$_jira_url" "$_jira_payload"
 }
 
+# jira_fields
+# Lista global de campos do site, útil só para achar o ID de um campo pelo nome. Não diz
+# se ele existe em um projeto nem se pode ser preenchido: para isso, use jira_create_fields
+# e jira_edit_fields.
 jira_fields() {
   local _jira_url
   jira_require_init || return 10
   _jira_url="$(jira_api_url field)" || return 10
 
   _jira_request read 'type == "array"' GET "$_jira_url"
+}
+
+# _jira_screen_result RESULTADO
+# Imprime a saída de jira_create_fields ou jira_edit_fields e aplica a regra do código 14.
+_jira_screen_result() {
+  printf '%s\n' "$1"
+  [ "$(_jira_select .complete "$1")" != true ] || return 0
+  printf '%s\n' "Resultado parcial: veja notFound, os campos pedidos que não estão nesta tela." >&2
+  return 14
+}
+
+# jira_create_fields PROJETO TIPO [CAMPOS]
+# Campos da tela de criação para um projeto e um tipo de issue, informado pelo nome ou pelo
+# ID. Com o ID, dispensa a consulta dos tipos. A saída traz project, type, notFound,
+# complete e fields, com id, name, required, hasDefault, type, operations e, conforme o
+# caso, allowed (os valores aceitos) ou allowedCount (quantos são). Sem CAMPOS, só os
+# obrigatórios trazem allowed. Com CAMPOS (IDs separados por vírgula), vêm só eles, com
+# allowed, e os que não estão na tela vão para notFound, com código 14.
+# Tipo inexistente ou ambíguo devolve 16.
+jira_create_fields() {
+  local IFS=$' \t\n'
+  local _jira_project="${1:-}" _jira_type="${2:-}" _jira_names='' _jira_types _jira_found _jira_result _jira_code=0
+  case "$_jira_project" in
+    '' | *[![:alnum:]_]*) _jira_local_error "Informe a chave ou o ID do projeto."; return 10 ;;
+  esac
+  _jira_required "o tipo da issue" "$_jira_type" || return 10
+  [ -z "${3:-}" ] || _jira_names="$(_jira_field_names "$3")" || return 10
+  jira_require_init || return 10
+  case "$_jira_type" in
+    *[!0-9]*)
+      _jira_types="$(_jira_offset_pages issueTypes 1000 '' 100 "issue/createmeta/$_jira_project/issuetypes")" || _jira_code=$?
+      [ "$_jira_code" -eq 0 ] || [ "$_jira_code" -eq 14 ] || return "$_jira_code"
+      _jira_code=0
+      # shellcheck disable=SC2016 # $ pertence ao jq
+      _jira_found="$(_jira_select '[.issueTypes[] | select(refers($type)) | {id: (.id | tostring), name}]' \
+        "$_jira_types" -c --arg type "$_jira_type")" || return $?
+      [ "$(_jira_select length "$_jira_found")" -eq 1 ] || {
+        _jira_blocked "Nenhum tipo de issue, ou mais de um, corresponde ao pedido neste projeto. Disponíveis: $(
+          _jira_select '[.issueTypes[] | "\(.id) (\(.name | shown))"] | join("; ") |
+            if . == "" then "nenhum, pode faltar permissão para criar" else . end' "$_jira_types" -r)."
+        return $?
+      }
+      _jira_found="$(_jira_select '.[0]' "$_jira_found" -c)" || return $?
+      _jira_type="$(_jira_select .id "$_jira_found" -r)" || return $?
+      ;;
+    *) _jira_found="{\"id\":\"$_jira_type\"}" ;;
+  esac
+  _jira_result="$(_jira_offset_pages fields 1000 '' 100 "issue/createmeta/$_jira_project/issuetypes/$_jira_type")" ||
+    _jira_code=$?
+  [ "$_jira_code" -eq 0 ] || [ "$_jira_code" -eq 14 ] || return "$_jira_code"
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_result="$(_jira_select '.[0] as $type | .[1] | .complete as $whole |
+    {project: $project, type: $type} + (.fields | map({id: (.fieldId // .key), meta: .}) | screen($names; $whole))' \
+    "$_jira_found $_jira_result" -cs --arg project "$_jira_project" --arg names "$_jira_names")" || return $?
+  _jira_screen_result "$_jira_result"
+}
+
+# jira_edit_fields CHAVE [CAMPOS]
+# Campos que esta conta pode editar agora nesta issue, no formato de jira_create_fields,
+# com key no lugar de project e type. Lista vazia costuma indicar falta de permissão ou um
+# status que bloqueia a edição.
+jira_edit_fields() {
+  local _jira_names='' _jira_url _jira_result
+  _jira_issue_ref "${1:-}" || return 10
+  [ -z "${2:-}" ] || _jira_names="$(_jira_field_names "$2")" || return 10
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$1/editmeta")" || return 10
+  _jira_result="$(_jira_request read '.fields | type == "object"' GET "$_jira_url")" || return $?
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_result="$(_jira_select '{key: $key} + (.fields | to_entries | map({id: .key, meta: .value}) | screen($names; true))' \
+    "$_jira_result" -c --arg key "$1" --arg names "$_jira_names")" || return $?
+  _jira_screen_result "$_jira_result"
 }
 
 # _jira_comment_step CHAVE TEXTO REFERÊNCIA MARCA [ANTERIOR] [REENVIAR] [ID_ANTERIOR]

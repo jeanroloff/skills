@@ -63,23 +63,16 @@ jira_init
 
 Operações de escrita incluem criar issue, editar campos, atribuir, comentar, vincular issues, transicionar status e adicionar/mover issues para um board.
 
-## Otimização Do Uso Diário
+## Cache E Metadados
 
-Evitar chamadas repetidas para metadados que raramente mudam. Antes de chamar `jira_fields`, `jira_transition_names`, metadados de criação ou buscas amplas por labels/status, verificar se `.jira-memories` já contém a informação necessária.
+Usar primeiro o que o pedido e `.jira-memories` já respondem, e consultar o Jira só pelo que faltar, uma vez por tarefa. `jira_fields` é a lista global do site: serve para achar o ID de um campo pelo nome, quando ele não está na memória, e não prova que o campo exista no projeto ou possa ser editado. Para isso, consultar o contexto:
 
-Use `.jira-memories` para:
+```bash
+jira_create_fields PROJ Task
+jira_edit_fields PROJ-123 "customfield_10016"
+```
 
-- montar JQL com `project.key` e `project.tag`;
-- preencher labels/tags recorrentes em novas issues;
-- escolher issue types usados pelo projeto;
-- mapear nomes e IDs de status de tasks;
-- mapear IDs de transitions por nome;
-- localizar campos customizados sem chamar `jira_fields` a cada uso;
-- registrar convenções de branch, comentário, PR e filtros comuns.
-
-Quando descobrir um metadado útil durante uma consulta, e ele não existir em `.jira-memories`, avisar de forma curta e sugerir registrar. Se o usuário pedir para otimizar o fluxo ou memorizar a informação, atualizar `.jira-memories` com dados não sensíveis.
-
-Não confiar cegamente em memória quando houver sinal de divergência: erro `400`, `404`, transition indisponível, status atual diferente do esperado, campo ausente ou mudança de workflow. Nesses casos, consultar o Jira, corrigir a operação e propor atualizar a memória.
+Se uma operação que usou a memória devolver `400` ou `404`, avisar que um ID está obsoleto ou mostrar um status inesperado, seguir o estado lido do Jira e propor a correção. Propor gravar só dados úteis e confirmados. Nunca gravar token, dado pessoal ou conteúdo de ticket. As regras por situação estão em [references/memory.md](references/memory.md).
 
 ## Operações REST
 
@@ -243,7 +236,7 @@ jira_create_issue_file nova-issue.json
 }}
 ```
 
-`--plan` valida e mostra o payload sem enviar nada. Projeto, tipo e resumo são obrigatórios, e `description` só aceita um documento ADF. Outros campos obrigatórios dependem do projeto: se faltar algum, o Jira recusa com `40`, nada é criado e o nome do campo aparece em stderr. A criação é enviada uma única vez e a resposta traz `id` e `key`: registrá-los antes de qualquer outro passo. Depois de um resultado incerto (`12`, `48` ou `1xx`), procurar a issue pelo resumo antes de pensar em criar outra.
+`--plan` valida e mostra o payload sem enviar nada. Projeto, tipo e resumo são obrigatórios, e `description` só aceita um documento ADF. Outros campos obrigatórios dependem do projeto e do tipo, e `jira_create_fields` os lista. Se faltar algum, o Jira recusa com `40`, nada é criado e o nome do campo aparece em stderr. A criação é enviada uma única vez e a resposta traz `id` e `key`: registrá-los antes de qualquer outro passo. Depois de um resultado incerto (`12`, `48` ou `1xx`), procurar a issue pelo resumo antes de pensar em criar outra.
 
 Criar e levar ao destino em uma única operação retomável, após confirmação do plano:
 
@@ -425,9 +418,3 @@ Em `429` ou `503` com `Retry-After`, o helper repete sozinho apenas leituras, co
 - `410 Gone`: endpoint retirado pela Atlassian. Repetir não resolve.
 - `429 Too Many Requests`: limite de requisições. Respeitar a espera pedida.
 - `400 Bad Request`: payload inválido, campo customizado errado ou formato ADF incorreto.
-
-Para campos customizados, buscar metadados antes de editar:
-
-```bash
-jira_fields
-```
