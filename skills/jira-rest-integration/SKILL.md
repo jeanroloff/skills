@@ -58,7 +58,7 @@ jira_init
 4. Para metadados repetitivos, preferir valores conhecidos em `.jira-memories`: project key, tag/label do projeto, issue types, campos customizados, status e transitions.
 5. Para escrita, explicar a operação, issue alvo e payload resumido; pedir confirmação explícita do usuário antes de executar.
 6. Para transicionar uma issue, usar `jira_transition_to` com o status de destino. Passar em `--known` o ID salvo em `.jira-memories` quando houver correspondência por site, projeto, tipo da issue, status atual e destino. Se o ID guardado estiver obsoleto, sugerir atualizar `.jira-memories`.
-7. Ao criar issues, aplicar o destino padrão de board registrado em `.jira-memories`: depois da criação pela API core, adicioná-las pela Agile REST API e verificar o resultado, salvo se o usuário pedir Backlog ou outro board. Não assumir que status ou rank, isoladamente, removem uma issue do Backlog.
+7. Ao criar issues, aplicar o destino padrão de board registrado em `.jira-memories`: depois da criação, movê-las com `jira_move_to_board`, que verifica o resultado, salvo se o usuário pedir Backlog ou outro board. Não assumir que status ou rank, isoladamente, removem uma issue do Backlog.
 8. Preferir respostas resumidas, com chave da issue, título, status, links e próximos passos.
 
 Operações de escrita incluem criar issue, editar campos, atribuir, comentar, vincular issues, transicionar status e adicionar/mover issues para um board.
@@ -261,19 +261,18 @@ Vincular issues, após confirmação:
 jira_link_issues PROJ-123 PROJ-456 Relates
 ```
 
-Adicionar issues existentes ao board, após confirmação. Use o `jira_curl` já autenticado pelo helper e monte a URL com `jira_agile_url`. Leia `.jira-memories` para identificar o board e respeite o limite de 50 issues por chamada:
+Mover issues existentes do backlog para o board, após confirmação do plano:
 
 ```bash
-board_id=837
-jira_curl -X POST \
-  -H "Accept: application/json" \
-  -H "Content-Type: application/json" \
-  --data '{"issues":["RGO-123"]}' \
-  -w '\nHTTP %{http_code}\n' \
-  "$(jira_agile_url "board/${board_id}/issue")"
+jira_move_to_board --plan BOARD_ID "PROJ-123,PROJ-124"
+jira_move_to_board BOARD_ID "PROJ-123,PROJ-124" > movimentacao.json
 ```
 
-A resposta HTTP `204` indica sucesso. Esta operação adiciona/move issues do Backlog para o board; ela não deve ser substituída apenas por uma edição de status ou do campo de rank.
+`BOARD_ID` é o número do board, informado pelo usuário ou guardado em `.jira-memories`. Nunca deduzi-lo. Com um valor da memória, passar o contexto para o helper conferir: `'{"id":7,"site":"https://empresa.atlassian.net","project":"PROJ","type":"kanban"}'`, com os valores do projeto atual. Outro site é recusado, e tipo ou projeto diferentes impedem o envio.
+
+A função elimina chaves repetidas, envia em lotes de até 50 e só move o que está comprovadamente no backlog desse board. Depois, confirma pela leitura do board e do backlog. O relatório segue o formato de `jira_advance_issue`, com uma etapa `move`: `lots` traz o código de cada lote (`null` se não foi enviado) e `issues`, o `state`, o `place` e o `status` de cada chave. Ela para no primeiro lote recusado ou sem resposta. Para continuar, repetir o comando com `--resume movimentacao.json`. Issues `uncertain` só são reenviadas com `--resend move`, depois da decisão do usuário.
+
+Avisar o usuário antes de executar: em um board Kanban, a issue vai para a primeira coluna, o que pode mudar o status dela. `previousStatus` guarda o anterior. Em um board Scrum, a operação não escolhe sprint. Não substituir esta operação por uma edição de status ou de rank.
 
 Conferir onde as issues estão, sem alterar nada:
 

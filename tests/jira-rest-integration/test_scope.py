@@ -5,6 +5,9 @@ from test_transport import ISSUE
 
 OPTION = {'id': '21', 'name': 'Concluir', 'to': {'id': '5', 'name': 'Feito', 'statusCategory': {'key': 'done'}}}
 
+LISTED, EMPTY = (200, {'issues': [ISSUE]}), (200, {'issues': []})
+MOVE = ((200, {'id': 7, 'type': 'kanban'}), LISTED, LISTED, LISTED, (204, None), LISTED, EMPTY)
+
 # Imprime variáveis, opções, traps e diretório em formato comparável. As variáveis
 # voláteis do próprio shell e o contexto público do helper ficam de fora.
 SNAPSHOT = r'''
@@ -57,6 +60,7 @@ jira_find_comment DEMO-1 texto
 jira_advance_issue DEMO-1 --to "A fazer" --comment texto
 jira_create_issue_file nova.json; jira_create_issue_file --plan nova.json
 jira_board_places 7 DEMO-1
+jira_move_to_board 7 DEMO-1
 '''
 
 
@@ -82,7 +86,7 @@ class Scope(Case):
                              (200, ISSUE), (200, {'comments': [], 'total': 0}), (201, {'id': '8'}),
                              (201, {'id': '1', 'key': 'DEMO-3'}),
                              (200, {'id': 7, 'type': 'kanban'}), (200, {'issues': [ISSUE]}), (200, {'issues': [ISSUE]}),
-                             (200, {'issues': []})):
+                             (200, {'issues': []}), *MOVE):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):
@@ -130,7 +134,8 @@ class CallerOptions(Case):
             'jira_search_all "project = D" 5 summary >/dev/null && '
             'jira_issues_context "DEMO-1, DEMO-2" 0 >/dev/null && '
             'report="$(jira_advance_issue DEMO-1 --assign me --to Feito --comment "a/b: c")" && '
-            'jira_advance_issue DEMO-1 --assign me --to Feito --comment "a/b: c" --resume - <<< "$report" >/dev/null')
+            'jira_advance_issue DEMO-1 --assign me --to Feito --comment "a/b: c" --resume - <<< "$report" >/dev/null && '
+            'jira_move_to_board 7 "DEMO-1, demo-1" >/dev/null')
     SETUPS = {
         'bash': ('set -o posix', 'set -euo pipefail', 'set -f', 'set -C', 'IFS=/:-', 'shopt -s nullglob extglob',
                  'shopt -s failglob', 'set -a'),
@@ -152,11 +157,11 @@ class CallerOptions(Case):
                                  (200, {'issues': [ISSUE]}), (200, {**ISSUE, 'id': '2', 'key': 'DEMO-2'}),
                                  (200, {'accountId': 'eu'}), (200, ISSUE), (200, {'comments': [], 'total': 0}), (204, None),
                                  (200, self.final), (200, {'transitions': [OPTION]}), (204, None), (200, self.final),
-                                 (201, {'id': '9'}), (200, {'accountId': 'eu'}), (200, self.final), (200, self.comment)):
+                                 (201, {'id': '9'}), (200, {'accountId': 'eu'}), (200, self.final), (200, self.comment), *MOVE):
                 self.respond(status, body)
             result = self.run_shell(f'{setup}\nsource "$HELPER"\n{self.FLOW}', source=False)
             self.assertEqual((result.code, result.err), (0, ''), setup)
-            self.assertEqual(len(self.requests), 20, setup)
+            self.assertEqual(len(self.requests), 27, setup)
             self.assertEqual(self.requests[5].query['nextPageToken'], 'a/b:c', setup)
             self.assertEqual(len(self.requests[1].json['body']['content']), 2, setup)
             self.assertEqual(self.requests[3].query, {'a': 'b'}, setup)

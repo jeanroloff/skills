@@ -44,7 +44,7 @@ class Transport(Case):
         self.assertEqual((self.project / 'saida com espaço.bin').read_bytes(), blob)
 
     def test_documented_agile_call_through_raw_transport(self):
-        # Mesma forma do exemplo de board do SKILL.md, com dados fictícios.
+        # Forma usada em chamadas manuais anteriores a jira_move_to_board. Continua válida.
         self.respond(204)
         result = self.run_shell(
             'jira_init && jira_curl -X POST -H "Accept: application/json" -H "Content-Type: application/json" '

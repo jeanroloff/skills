@@ -49,7 +49,7 @@
 # vai para stdout e o código é o da falha, como nas demais.
 # jira_issue_context e jira_issues_context seguem a mesma regra.
 #
-# Os fluxos com relatório (jira_advance_issue e os planos) são a exceção à regra "erro = stdout
+# Os fluxos com relatório (jira_advance_issue, jira_move_to_board e os planos) são a exceção à regra "erro = stdout
 # vazio": depois da leitura inicial, sempre imprimem um relatório em uma linha JSON, mesmo
 # quando uma etapa falha, porque sem ele não há como retomar. Antes disso, nada foi enviado
 # e stdout fica vazio. O relatório tem:
@@ -2642,7 +2642,7 @@ _jira_board_page() {
   _jira_request read '(.issues | type == "array") and (.nextPageToken | type == "string" or . == null)' GET "$_jira_url"
 }
 
-# _jira_locate BOARD ISSUES [ESPERADO]
+# _jira_locate BOARD ISSUES [ESPERADO] [LEITURAS]
 # Descobre onde estão as ISSUES (lista found de _jira_resolve_issues) em relação ao BOARD
 # (saída de _jira_board_read). A listagem do board inclui as issues do backlog cujo status
 # está em uma coluna, então as duas listagens são lidas. Relê, com espera limitada, só o que
@@ -2652,7 +2652,7 @@ _jira_locate() {
   local _jira_expected="${3:-}" _jira_id _jira_type _jira_attempts _jira_attempt=1 _jira_wait=1
   local _jira_pending _jira_lots _jira_keys _jira_ids _jira_size _jira_on _jira_back _jira_places='{}'
   local _jira_reconcile=yes _jira_visible=false _jira_code
-  _jira_attempts="$(_jira_setting JIRA_VERIFY_ATTEMPTS 4 "${JIRA_VERIFY_ATTEMPTS:-}")" || return 10
+  _jira_attempts="$(_jira_setting JIRA_VERIFY_ATTEMPTS 4 "${4:-${JIRA_VERIFY_ATTEMPTS:-}}")" || return 10
   [ "$_jira_attempts" -le 10 ] || _jira_attempts=10
   _jira_id="$(_jira_select .id "$1" -r)" || return $?
   _jira_type="$(_jira_select .type "$1" -r)" || return $?
@@ -2772,4 +2772,221 @@ jira_board_places() {
     "$_jira_board $_jira_found $_jira_issues" -cs --arg expected "$_jira_expected")" || return $?
   printf '%s\n' "$_jira_report"
   [ "$(_jira_select .complete "$_jira_report")" = true ] || return 14
+}
+
+# Definições jq dos fluxos de movimentação.
+_jira_move_defs() {
+  cat <<'JIRA_JQ'
+def uncertain: . == 12 or . == 15 or . == 48 or (. >= 100 and . <= 125);
+# Código de retorno de um status HTTP, como em _jira_http_exit.
+def exit_of: if . >= 400 and . < 460 then . - 360 elif . >= 500 and . <= 525 then . - 400 else 15 end;
+# Situação da etapa a partir da situação de cada issue. A incerteza prevalece.
+def overall: . as $all |
+  first(($all[] | select(.state == "uncertain")), ($all[] | select(.state == "failed")),
+    ($all[] | select(.state == "pending")), ($all[] | select(.state == "done")), {state: "skipped", code: 0}) |
+  {state, code};
+JIRA_JQ
+}
+
+# _jira_move_step DESTINO BOARD REFERÊNCIA RESOLVIDAS [ANTERIORES] [REENVIAR]
+# Move as issues RESOLVIDAS (saída de _jira_resolve_issues) para board ou backlog, em lotes
+# de até 50, e imprime a etapa move. Só envia as que estão comprovadamente do outro lado.
+# Para no primeiro lote que não for aceito. Depois confere todas de uma vez, por leitura.
+# ANTERIORES é um objeto {id: situação} de uma retomada. Na etapa, lots traz o código de
+# cada lote (null se não foi enviado) e issues, a situação de cada chave.
+_jira_move_step() {
+  local IFS=$' \t\n'
+  local _jira_target="$1" _jira_board="$2" _jira_ref="$3" _jira_resolved="$4"
+  local _jira_prior="${5:-}" _jira_resend="${6:-}"
+  local _jira_found _jira_before _jira_ledger _jira_lots _jira_lot _jira_url _jira_payload _jira_body
+  local _jira_path _jira_effect _jira_result _jira_after='{"issues":[]}' _jira_extra _jira_state _jira_kind
+  local _jira_sent='' _jira_number=0 _jira_code=0 _jira_lot_code _jira_attempts
+  [ -n "$_jira_prior" ] || _jira_prior='{}'
+  _jira_path="board/$(_jira_select .id "$_jira_board" -r)/issue" || return $?
+  _jira_url="$(jira_agile_url "$_jira_path")" || return 10
+  _jira_found="$(_jira_select .found "$_jira_resolved" -c)" || return $?
+  _jira_before="$(_jira_locate "$_jira_board" "$_jira_found")" || { _jira_unsent $?; return $?; }
+
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_ledger="$(_jira_select "$(_jira_move_defs)"'
+    .[0] as $resolved | .[1].issues as $places | .[2] as $ref | .[3] as $prior |
+    [$resolved.found[] as $issue | ($places[] | select(.id == $issue.id)) |
+      ($prior[.id] // $prior["*"]) as $was | . +
+      if .place == $target then {state: "skipped", code: 0}
+      elif $ref.project != null and ($ref.project | fold) != ($issue.project.key | fold) then
+        {state: "failed", code: 16, reason: "project"}
+      elif $was == "uncertain" and $resend == "" then {state: "uncertain", code: 12}
+      elif ($was == "done" or $was == "skipped") and $resend == "" then {state: "failed", code: 16, reason: "changed"}
+      elif .place == "backlog" then {state: "pending", code: 0}
+      else {state: "failed", code: 16, reason: (.reason // .place)} end] +
+    ($resolved.missing | map({key: ., state: "failed", code: 44}))' \
+    "$_jira_resolved $_jira_before $_jira_ref $_jira_prior" -cs --arg target "$_jira_target" --arg resend "$_jira_resend")" ||
+    return $?
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_lots="$(_jira_select 'map(select(.state == "pending") | .key) as $all |
+    range(0; $all | length; 50) as $at | $all[$at:$at + 50]' "$_jira_ledger" -c)" || return $?
+
+  if [ "${_jira_mode:-}" = plan ]; then
+    _jira_kind="$(_jira_select .type "$_jira_board" -r)" || return $?
+    if [ "$_jira_kind" = scrum ]; then
+      _jira_effect="Em um board Scrum, a operação não escolhe sprint: a issue pode continuar fora do sprint ativo."
+    else
+      _jira_effect="Em um board Kanban com backlog, a issue vai para a primeira coluna, o que pode mudar o status dela."
+    fi
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_result="$(_jira_select "$(_jira_move_defs)"'.[0] as $issues | .[1:] as $lots | ($issues | overall) +
+      {lots: ($lots | to_entries | map({lot: (.key + 1), code: null, issues: .value})), issues: $issues,
+        effects: (if $lots == [] then [] else [$effect] end)}' "$_jira_ledger $_jira_lots" -cs --arg effect "$_jira_effect")" ||
+      return $?
+    _jira_code="$(_jira_select .code "$_jira_result" -r)" || return $?
+    _jira_state="$(_jira_select .state "$_jira_result" -r)" || return $?
+    _jira_step move "$_jira_state" "$_jira_code" "$(_jira_select 'del(.state, .code)' "$_jira_result" -c)"
+    return "$_jira_code"
+  fi
+
+  # Daqui em diante uma escrita pode sair, então nenhum erro encerra sem a etapa.
+  while IFS= read -r _jira_lot; do
+    [ -n "$_jira_lot" ] || continue
+    _jira_number=$((_jira_number + 1))
+    _jira_lot_code=null
+    _jira_body=''
+    if [ "$_jira_code" -eq 0 ]; then
+      _jira_lot_code=0
+      _jira_payload="{\"issues\":$_jira_lot}"
+      _jira_payload_check "$_jira_payload" '.issues | length > 0 and length <= 50' || _jira_lot_code=10
+      [ "$_jira_lot_code" -ne 0 ] ||
+        _jira_body="$(_jira_request write empty POST "$_jira_url" "$_jira_payload")" || _jira_lot_code=$?
+      _jira_code="$_jira_lot_code"
+    fi
+    _jira_sent="$_jira_sent${_jira_sent:+,}{\"lot\":$_jira_number,\"code\":$_jira_lot_code,\"issues\":$_jira_lot"
+    # HTTP 207: o Jira informa o resultado de cada issue.
+    [ -z "$_jira_body" ] || _jira_sent="$_jira_sent,\"answer\":$_jira_body"
+    _jira_sent="$_jira_sent}"
+  done <<<"$_jira_lots"
+
+  if [ "$_jira_number" -gt 0 ]; then
+    # Confere o que foi aceito ou ficou sem resposta, com espera pelo índice. Um lote
+    # recusado é lido uma só vez, para relatar a situação real.
+    for _jira_kind in accepted rejected; do
+      # shellcheck disable=SC2016 # $ pertence ao jq
+      _jira_found="$(_jira_select "$(_jira_move_defs)"'.[1] as $lots |
+        ([$lots[] | select(.code != null) | select((.code == 0 or (.code | uncertain)) == ($kind == "accepted")) | .issues[]]) as $keys |
+        .[0].found | map(select(.key as $key | $keys | index($key)))' "$_jira_resolved [$_jira_sent]" -cs \
+        --arg kind "$_jira_kind")" || break
+      [ "$_jira_found" != '[]' ] || continue
+      _jira_attempts="${JIRA_VERIFY_ATTEMPTS:-}"
+      [ "$_jira_kind" = accepted ] || _jira_attempts=1
+      _jira_before="$(_jira_locate "$_jira_board" "$_jira_found" "$_jira_target" "$_jira_attempts")" || continue
+      _jira_after="$_jira_after $_jira_before"
+    done
+  fi
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_result="$(_jira_select "$(_jira_move_defs)"'.[0] as $ledger | .[1] as $lots | (.[2:] | map(.issues[])) as $now |
+    ($ledger | map(. as $issue | first($lots[] | select(.code != null and (.issues | index($issue.key)))) as $lot |
+      if $issue.state != "pending" then empty else
+      first(($now[] | select(.id == $issue.id)), null) as $seen |
+      first(($lot.answer.entries? // [] | .[] | select(.issueKey == $issue.key or (.issueId | tostring) == $issue.id)), null) as $entry |
+      $issue + (if $seen then {place: $seen.place, status: $seen.status, previousStatus: $issue.status} +
+          ($seen | with_entries(select(.key == "sprint" or .key == "reason"))) else {} end) +
+      if $seen.place == $target then {state: "done", code: 0}
+      elif $lot.code != 0 then {state: (if $lot.code | uncertain then "uncertain" else "failed" end), code: $lot.code}
+      elif $entry != null and ($entry.status < 200 or $entry.status > 299) then ($entry.status | exit_of) as $code |
+        {state: (if $code | uncertain then "uncertain" else "failed" end), code: $code,
+          errors: [$entry.errors[]? | shown]}
+      else {state: "uncertain", code: 15} end end)) as $moved |
+    ($ledger | map(. as $issue | first(($moved[] | select(.id == $issue.id)), $issue))) as $issues |
+    ($issues | overall) + {lots: ($lots | map({lot, code, issues})), issues: $issues}' \
+    "$_jira_ledger [$_jira_sent] $_jira_after" -cs --arg target "$_jira_target")" || _jira_result=''
+  _jira_lot_code="$(_jira_select .code "$_jira_result" -r 2>/dev/null)" || _jira_lot_code=''
+  _jira_extra="$(_jira_select 'del(.state, .code)' "$_jira_result" -c 2>/dev/null)" || _jira_extra=''
+  if [ -z "$_jira_result" ] || [ -z "$_jira_lot_code" ] || [ -z "$_jira_extra" ]; then
+    # Sem o jq, o resultado por issue é desconhecido, mas os lotes enviados não se perdem.
+    [ "$_jira_code" -ne 0 ] || _jira_code=15
+    _jira_failed_step move "$_jira_code" "{\"lots\":[$_jira_sent]}"
+    return "$_jira_code"
+  fi
+  _jira_code="$_jira_lot_code"
+  if [ "$_jira_code" -ne 0 ]; then
+    _jira_failed_step move "$_jira_code" "$_jira_extra"
+    return "$_jira_code"
+  fi
+  _jira_state=skipped
+  [ "$_jira_number" -eq 0 ] || _jira_state='done'
+  _jira_step move "$_jira_state" 0 "$_jira_extra"
+}
+
+# _jira_move_flow DESTINO [--plan] BOARD CHAVES [--resume ARQUIVO] [--resend move]
+_jira_move_flow() {
+  local IFS=$' \t\n'
+  local _jira_target="$1" _jira_operation="move-to-$1"
+  local _jira_mode=run _jira_ref='' _jira_keys='' _jira_resume='' _jira_resend=''
+  local _jira_request_json _jira_evidence='' _jira_prior='' _jira_board _jira_resolved _jira_steps _jira_code=0
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --plan) _jira_mode=plan; shift; continue ;;
+      --resume) _jira_required "o relatório anterior" "${2:-}" || return 10; _jira_resume="$2" ;;
+      --resend)
+        [ "${2:-}" = move ] || { _jira_local_error "--resend aceita move."; return 10; }
+        _jira_resend=move
+        ;;
+      --*) _jira_local_error "Opção desconhecida: $1."; return 10 ;;
+      *)
+        if [ -z "$_jira_ref" ]; then
+          _jira_required "o board" "$1" || return 10
+          _jira_ref="$1"
+        elif [ -z "$_jira_keys" ]; then
+          _jira_keys="$(_jira_key_list "$1")" || return 10
+        else
+          _jira_local_error "Argumento inesperado. Informe as chaves em um só argumento, separadas por vírgula."
+          return 10
+        fi
+        shift
+        continue
+        ;;
+    esac
+    shift 2
+  done
+  _jira_required "o board" "$_jira_ref" || return 10
+  _jira_required "ao menos uma chave de issue" "$_jira_keys" || return 10
+  [ -z "$_jira_resend" ] || [ -n "$_jira_resume" ] || { _jira_local_error "--resend só vale com --resume."; return 10; }
+  jira_require_init || return 10
+  _jira_ref="$(_jira_board_ref "$_jira_ref")" || return 10
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_request_json="$(_jira_select '{board: .id, issues: ($keys | split(","))}' "$_jira_ref" -c --arg keys "$_jira_keys")" ||
+    return 10
+  if [ -n "$_jira_resume" ]; then
+    _jira_evidence="$(_jira_evidence "$_jira_resume" "$_jira_operation" "$_jira_request_json")" || return 10
+    _jira_prior="$(_jira_move_prior "$_jira_evidence")" || return 10
+  fi
+  _jira_board="$(_jira_board_read "$_jira_ref")" || return $?
+  _jira_resolved="$(_jira_resolve_issues "$_jira_keys")" || return $?
+  _jira_steps="$(_jira_move_step "$_jira_target" "$_jira_board" "$_jira_ref" "$_jira_resolved" "$_jira_prior" \
+    "$_jira_resend")" || _jira_code=$?
+  # Sem etapa, a leitura inicial falhou e nada foi enviado.
+  [ -n "$_jira_steps" ] || return "$_jira_code"
+  _jira_report "$_jira_operation" "$_jira_mode" "$_jira_code" "{\"board\":$_jira_board}" "$_jira_request_json" "$_jira_steps"
+}
+
+# _jira_move_prior EVIDÊNCIA
+# Situação de cada issue na execução anterior, como {id: situação}. Se ela não registrou as
+# issues, a situação da etapa vale para todas.
+_jira_move_prior() {
+  _jira_select '[.steps[] | select(.step == "move")][0] |
+    if . == null then {} elif (.issues | type) == "array" then
+      [.issues[] | objects | select((.id | type == "string") and (.state | type == "string")) | {key: .id, value: .state}] | from_entries
+    else {"*": .state} end' "$1" -c
+}
+
+# jira_move_to_board [--plan] BOARD CHAVES [--resume ARQUIVO] [--resend move]
+# Move do backlog para o board as CHAVES, separadas por vírgula. BOARD é o ID numérico ou o
+# objeto guardado em memória: {"id", "site", "project", "type"}. A saída é o relatório
+# descrito no início do arquivo, com a etapa move: lots, o código de cada lote de até 50, e
+# issues, com state, place, status e previousStatus de cada chave. A prova é a leitura do
+# board e do backlog, nunca a resposta do envio. Só são enviadas as issues que estão no
+# backlog do board. As que já saíram dele são dispensadas, e as demais ficam failed, com o
+# motivo em reason. Em um board Kanban, a issue vai para a primeira coluna, o que pode mudar
+# o status dela. A posição (rank) não é alterada por esta função.
+jira_move_to_board() {
+  _jira_move_flow board "$@"
 }
