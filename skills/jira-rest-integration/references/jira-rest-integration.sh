@@ -80,6 +80,8 @@
 #   JIRA_STALL_TIMEOUT    transferência parada, em toda chamada (padrão 60)
 #   JIRA_MAX_ATTEMPTS     tentativas por requisição JSON, 1 desliga a repetição (padrão 4)
 #   JIRA_RETRY_BUDGET     soma das esperas entre tentativas (padrão 60)
+#   JIRA_VERIFY_ATTEMPTS  leituras do board até o resultado esperado aparecer, de 1 a 10,
+#                         com esperas de 1, 2, 4 e 8 segundos entre elas (padrão 4)
 # jira_curl não tem limite total, para não cortar downloads longos. Opções de tempo
 # passadas a ele prevalecem sobre estes valores. Ele nunca repete por conta própria.
 #
@@ -1241,7 +1243,7 @@ _jira_page_items() {
       elif (.new | length) >= $left then .dropped += 1
       else .new += [$item] | if $id != null then .seen[$id] = true else . end
       end) |
-    ($page.warnings | if type == "array" then . else [] end) as $warnings |
+    ($page.warnings // $page.warningMessages | if type == "array" then . else [] end) as $warnings |
     "\(.new | length) \(.dropped) \($page[$name] | length) \($warnings | length) \($page.isLast) \($page.total)",
     ($page.nextPageToken // ""),
     (.seen | tojson),
@@ -1356,25 +1358,34 @@ jira_search() {
 # traz issues e os campos descritos no início do arquivo. Issues repetidas entre
 # páginas aparecem uma vez. A API não informa o total de resultados.
 jira_search_all() {
-  local IFS=$' \t\n'
   local _jira_jql="${1:-}" _jira_limit="${2:-1000}" _jira_size="${4:-100}"
-  local _jira_fields _jira_page _jira_step _jira_new _jira_dropped _jira_warned _jira_last _jira_rest _jira_chunk
-  local _jira_seen='{}' _jira_token='' _jira_items='' _jira_stopped=''
-  local _jira_count=0 _jira_pages=0 _jira_idle=0 _jira_warnings=0
-  local _jira_newline='
-'
-  local _jira_tokens="$_jira_newline"
+  local _jira_fields
   _jira_required "a consulta JQL" "$_jira_jql" || return 10
   _jira_count "O limite de resultados" "$_jira_limit" || return 10
   _jira_count "O tamanho da página" "$_jira_size" || return 10
   _jira_fields="$(_jira_field_list "${3:-summary,status,issuetype,priority,assignee,labels,updated}")" || return 10
   jira_require_init || return 10
+  _jira_token_pages _jira_search_page "$_jira_limit" "${2:-}" "$_jira_size" "$_jira_jql" "$_jira_fields"
+}
+
+# _jira_token_pages LEITOR LIMITE LIMITE_PEDIDO TAMANHO ARG1 ARG2 [ARG3]
+# Percorre uma listagem de issues paginada por nextPageToken e monta o objeto descrito no
+# início do arquivo. LEITOR é chamado com ARG1 ARG2 TAMANHO TOKEN ARG3 e imprime a página.
+_jira_token_pages() {
+  local IFS=$' \t\n'
+  local _jira_reader="$1" _jira_limit="$2" _jira_asked="$3" _jira_size="$4"
+  local _jira_page _jira_step _jira_new _jira_dropped _jira_warned _jira_last _jira_rest _jira_chunk
+  local _jira_seen='{}' _jira_token='' _jira_items='' _jira_stopped=''
+  local _jira_count=0 _jira_pages=0 _jira_idle=0 _jira_warnings=0
+  local _jira_newline='
+'
+  local _jira_tokens="$_jira_newline"
   # O tamanho não muda entre páginas: a API não garante o token com outro valor. O
   # excesso da última página é cortado aqui.
   [ "$_jira_size" -le "$_jira_limit" ] || _jira_size="$_jira_limit"
 
   while [ -z "$_jira_stopped" ]; do
-    _jira_page="$(_jira_search_page "$_jira_jql" "$_jira_fields" "$_jira_size" "$_jira_token")" || {
+    _jira_page="$("$_jira_reader" "$5" "$6" "$_jira_size" "$_jira_token" "${7:-}")" || {
       _jira_interrupted "$?" "$_jira_pages"
       return $?
     }
@@ -1410,7 +1421,7 @@ jira_search_all() {
   # Um aviso indica que o servidor pode ter truncado o resultado.
   [ "$_jira_stopped" != end ] || [ "$_jira_warnings" -eq 0 ] || _jira_stopped=server
 
-  _jira_collection issues "$_jira_limit" "${2:-}" "$_jira_stopped" "$_jira_pages" "$_jira_items"
+  _jira_collection issues "$_jira_limit" "$_jira_asked" "$_jira_stopped" "$_jira_pages" "$_jira_items"
 }
 
 jira_get_comments() {
@@ -2514,4 +2525,251 @@ jira_advance_issue() {
     [ "$_jira_code" -ne 0 ] || _jira_code="$_jira_step_code"
   done
   _jira_report advance-issue "$_jira_mode" "$_jira_code" "$_jira_target" "$_jira_request_json" "$_jira_steps"
+}
+
+# _jira_key_list CHAVES
+# Normaliza uma lista separada por vírgula ou espaço: maiúsculas, sem repetições, na ordem
+# pedida. Imprime as chaves separadas por vírgula.
+_jira_key_list() {
+  local _jira_list
+  _jira_list="$(\jq -rn --arg keys "$1" '
+    [$keys | splits("[,\\s]+") | select(. != "") | ascii_upcase] |
+    if any(.[]; test("^([A-Z][A-Z0-9_]*-[0-9]+|[0-9]+)$") | not) then error("chave") else . end |
+    reduce .[] as $key ([]; if index($key) then . else . + [$key] end) | join(",")' 2>/dev/null)" || {
+    _jira_local_error "Lista de issues inválida: use chaves como PROJ-123, separadas por vírgula."
+    return 10
+  }
+  [ -n "$_jira_list" ] || { _jira_local_error "Informe ao menos uma chave de issue."; return 10; }
+  printf '%s\n' "$_jira_list"
+}
+
+# _jira_board_ref BOARD
+# Aceita o ID numérico do board ou um objeto JSON vindo da memória: {"id", "site",
+# "project"} e, se conhecido, "type". O site é conferido aqui. Tipo e projeto, depois,
+# contra o que o Jira devolver. Imprime {id, project, type}.
+_jira_board_ref() {
+  local IFS=$' \t\n'
+  local _jira_ref _jira_site
+  case "$1" in
+    \{*)
+      _jira_ref="$(\jq -ces 'if length == 1 and (.[0] | (.id | tostring | test("^[0-9]+$")) and
+          ([.site, .project] | all(.[]; type == "string" and . != "")) and (.type | type | IN("string", "null")))
+        then .[0] | {id: (.id | tostring), project, type, site} else error("formato") end' <<<"$1" 2>/dev/null)" || {
+        _jira_local_error "O board guardado deve ser um objeto JSON com id numérico, site e project."
+        return 10
+      }
+      _jira_site="$(_jira_select .site "$_jira_ref" -r)" || return 10
+      _jira_same_site "$_jira_site" || { _jira_local_error "O board guardado é de outro site."; return 10; }
+      printf '%s\n' "$_jira_ref"
+      ;;
+    '' | *[!0-9]*) _jira_local_error "Informe o ID numérico do board." ;;
+    *) printf '{"id":"%s"}\n' "$1" ;;
+  esac
+}
+
+# _jira_board_read REFERÊNCIA
+# Lê o board e confere o tipo guardado em memória. Imprime {id, name, type, project}.
+_jira_board_read() {
+  local _jira_id _jira_url _jira_board
+  _jira_id="$(_jira_select .id "$1" -r)" || return $?
+  _jira_url="$(jira_agile_url "board/$_jira_id")" || return 10
+  _jira_board="$(_jira_request read '(.id | type == "number") and (.type | type == "string")' GET "$_jira_url")" || return $?
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  [ "$(_jira_select '.[0] as $ref | .[1] | (.id | tostring) == $ref.id and
+    ($ref.type == null or ($ref.type | fold) == (.type | fold))' "$1 $_jira_board" -s)" = true ] || {
+    _jira_blocked "O board $_jira_id não é do tipo guardado em memória. Confira o board e atualize a memória."
+    return $?
+  }
+  _jira_select '{id, name, type, project: .location.projectKey}' "$_jira_board" -c
+}
+
+# _jira_resolve_issues CHAVES
+# Resolve chaves ou IDs pela API core, que não depende do índice de busca. Imprime
+# {found: [{asked, key, id, project, type, status}], missing: [...]}. O que a leitura em
+# lote não identifica, como uma issue que mudou de chave, é lido individualmente.
+_jira_resolve_issues() {
+  local IFS=$' \t\n'
+  local _jira_lots _jira_lot _jira_url _jira_payload _jira_page _jira_pages='' _jira_result _jira_rest _jira_key
+  local _jira_issue _jira_code _jira_extra=''
+  _jira_url="$(jira_api_url issue/bulkfetch)" || return 10
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_lots="$(\jq -rn --arg keys "$1" '($keys | split(",")) as $all |
+    range(0; $all | length; 100) as $at | $all[$at:$at + 100] | join(",")')" || return 10
+  while IFS= read -r _jira_lot; do
+    _jira_payload="$(\jq -cn --arg keys "$_jira_lot" \
+      '{issueIdsOrKeys: ($keys | split(",")), fields: ["project", "issuetype", "status"]}')" || _jira_payload=''
+    _jira_payload_check "$_jira_payload" || return 10
+    _jira_page="$(_jira_request read '.issues | type == "array"' POST "$_jira_url" "$_jira_payload")" || return $?
+    _jira_pages="$_jira_pages $_jira_page"
+  done <<<"$_jira_lots"
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_result="$(_jira_select 'map(.issues[]) as $issues | [$keys | split(",")[] | . as $asked |
+      ($issues | asked($asked)) as $issue | {asked: $asked} + if $issue == null then {} else $issue | state end] |
+    {found: map(select(.id) | {asked, key, id, project, type, status}), rest: map(select(.id | not) | .asked)}' \
+    "$_jira_pages" -cs --arg keys "$1")" || return $?
+  _jira_rest="$(_jira_select '.rest | map(. + ",") | join("")' "$_jira_result" -r)" || return $?
+  while [ -n "$_jira_rest" ]; do
+    _jira_key="${_jira_rest%%,*}"
+    _jira_rest="${_jira_rest#*,}"
+    _jira_code=0
+    _jira_issue="$(jira_issue_state "$_jira_key")" || _jira_code=$?
+    case "$_jira_code" in
+      0) _jira_extra="$_jira_extra {\"asked\":\"$_jira_key\",\"issue\":$_jira_issue}" ;;
+      44) _jira_extra="$_jira_extra {\"asked\":\"$_jira_key\"}" ;;
+      *) return "$_jira_code" ;;
+    esac
+  done
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_select '(.[0].found + (.[1:] | map(select(.issue) | {asked} + (.issue | {key, id, project, type, status})))) as $all |
+    {found: (reduce $all[] as $issue ([]; if any(.[]; .id == $issue.id) then . else . + [$issue] end)),
+      missing: (.[1:] | map(select(.issue | not) | .asked))}' "$_jira_result $_jira_extra" -cs
+}
+
+# _jira_board_page CAMINHO JQL MÁXIMO [TOKEN] [IDS]
+# Uma página das issues do board ou do backlog. IDS, separados por vírgula, pede ao Jira a
+# versão atual dessas issues, sem o atraso do índice de busca.
+_jira_board_page() {
+  local IFS=$' \t\n'
+  local _jira_url _jira_rest="${5:+$5,}" _jira_path="$1" _jira_jql="$2" _jira_max="$3" _jira_token="${4:-}"
+  set -- "fields=status,sprint" "maxResults=$_jira_max"
+  [ -z "$_jira_jql" ] || set -- "$@" "jql=$_jira_jql"
+  [ -z "$_jira_token" ] || set -- "$@" "nextPageToken=$_jira_token"
+  while [ -n "$_jira_rest" ]; do
+    set -- "$@" "reconcileIssues=${_jira_rest%%,*}"
+    _jira_rest="${_jira_rest#*,}"
+  done
+  _jira_url="$(jira_software_url "$_jira_path" "$@")" || return 10
+  _jira_request read '(.issues | type == "array") and (.nextPageToken | type == "string" or . == null)' GET "$_jira_url"
+}
+
+# _jira_locate BOARD ISSUES [ESPERADO]
+# Descobre onde estão as ISSUES (lista found de _jira_resolve_issues) em relação ao BOARD
+# (saída de _jira_board_read). A listagem do board inclui as issues do backlog cujo status
+# está em uma coluna, então as duas listagens são lidas. Relê, com espera limitada, só o que
+# ainda não aparece onde se espera. Imprime {issues, reads, reconciled}.
+_jira_locate() {
+  local IFS=$' \t\n'
+  local _jira_expected="${3:-}" _jira_id _jira_type _jira_attempts _jira_attempt=1 _jira_wait=1
+  local _jira_pending _jira_lots _jira_keys _jira_ids _jira_size _jira_on _jira_back _jira_places='{}'
+  local _jira_reconcile=yes _jira_visible=false _jira_code
+  _jira_attempts="$(_jira_setting JIRA_VERIFY_ATTEMPTS 4 "${JIRA_VERIFY_ATTEMPTS:-}")" || return 10
+  [ "$_jira_attempts" -le 10 ] || _jira_attempts=10
+  _jira_id="$(_jira_select .id "$1" -r)" || return $?
+  _jira_type="$(_jira_select .type "$1" -r)" || return $?
+  _jira_pending="$(_jira_select 'map(.id)' "$2" -c)" || return $?
+
+  while [ "$_jira_pending" != '[]' ]; do
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_lots="$(_jira_select 'map(select(.id as $id | $pending | index($id))) as $all |
+      range(0; $all | length; 50) as $at | $all[$at:$at + 50] |
+      "\(length)|\(map("\"\(.key)\"") | join(","))|\(map(.id) | join(","))"' "$2" -r --argjson pending "$_jira_pending")" ||
+      return $?
+    while IFS='|' read -r _jira_size _jira_keys _jira_ids; do
+      _jira_code=0
+      _jira_on="$(_jira_token_pages _jira_board_page "$_jira_size" "$_jira_size" "$_jira_size" \
+        "board/$_jira_id/issue" "key in ($_jira_keys)" "${_jira_reconcile:+$_jira_ids}")" || _jira_code=$?
+      if [ "$_jira_code" -eq 40 ] && [ -n "$_jira_reconcile" ]; then
+        printf '%s\n' "O Jira recusou a leitura com reconcileIssues. Lendo sem ele, sujeito ao atraso do índice." >&2
+        _jira_reconcile=''
+        _jira_code=0
+        _jira_on="$(_jira_token_pages _jira_board_page "$_jira_size" "$_jira_size" "$_jira_size" \
+          "board/$_jira_id/issue" "key in ($_jira_keys)")" || _jira_code=$?
+      fi
+      [ "$_jira_code" -eq 0 ] || [ "$_jira_code" -eq 14 ] || return "$_jira_code"
+      _jira_code=0
+      _jira_back="$(_jira_token_pages _jira_board_page "$_jira_size" "$_jira_size" "$_jira_size" \
+        "board/$_jira_id/backlog" "key in ($_jira_keys)" "${_jira_reconcile:+$_jira_ids}")" || _jira_code=$?
+      case "$_jira_code" in
+        0 | 14) ;;
+        40)
+          # Um board sem backlog pode recusar esta leitura. Sem ela, nada é afirmado.
+          _jira_back=null
+          ;;
+        *) return "$_jira_code" ;;
+      esac
+      # shellcheck disable=SC2016 # $ pertence ao jq
+      _jira_places="$(_jira_select '
+        def by_id: map({key: (.id | tostring), value: .}) | from_entries;
+        .[0] as $places | .[1] as $on | .[2] as $back |
+        ($on.issues | by_id) as $board | ($back.issues // [] | by_id) as $backlog |
+        reduce ($ids | split(",")[]) as $id ($places; .[$id] = (
+          ($backlog[$id] // $board[$id]) as $item | $item.fields.sprint as $sprint |
+          (if $item.fields.status then {status: ($item.fields.status | status)} else {} end) +
+          if $backlog[$id] then {place: "backlog"}
+          elif $board[$id] == null then
+            if $on.complete and $back.complete then {place: "unseen"} else {place: "unknown", reason: "incomplete"} end
+          elif $back == null then {place: "unknown", reason: "backlog"}
+          elif $back.complete != true and $back.stoppedBy != "limit" then {place: "unknown", reason: "incomplete"}
+          elif $sprint.state == "future" then {place: "sprint"}
+          elif $type == "scrum" and $sprint == null then {place: "outside"}
+          else {place: "board"} end +
+          if $sprint then {sprint: ($sprint | {id, name, state})} else {} end))' \
+        "$_jira_places $_jira_on $_jira_back" -cs --arg ids "$_jira_ids" --arg type "$_jira_type")" || return $?
+    done <<<"$_jira_lots"
+    # shellcheck disable=SC2016 # $ pertence ao jq
+    _jira_pending="$(_jira_select 'to_entries | map(select(.value.place as $place |
+      if $expected == "" then $place | IN("unseen", "unknown") else $place != $expected end) | .key)' \
+      "$_jira_places" -c --arg expected "$_jira_expected")" || return $?
+    [ "$_jira_pending" != '[]' ] && [ "$_jira_attempt" -lt "$_jira_attempts" ] || break
+    command sleep "$_jira_wait" || break
+    _jira_attempt=$((_jira_attempt + 1))
+    _jira_wait=$((_jira_wait < 8 ? _jira_wait * 2 : 8))
+  done
+
+  # Sem permissão no board, o Jira responde lista vazia, e não erro. Só há prova de ausência
+  # se esta conta enxergar ao menos uma issue nele.
+  if [ "$(_jira_select 'any(.[]; .place == "unseen")' "$_jira_places")" = true ]; then
+    _jira_visible="$(_jira_select 'any(.[]; .place != "unseen" and .place != "unknown")' "$_jira_places")" || return $?
+    if [ "$_jira_visible" != true ]; then
+      _jira_on="$(_jira_board_page "board/$_jira_id/issue" '' 1)" || return $?
+      _jira_visible="$(_jira_select '.issues | length > 0' "$_jira_on")" || return $?
+    fi
+  fi
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_select '.[1] as $places | ($reconciled != "") as $fresh | {issues: (.[0] | map(
+      {key, id, status} + ($places[.id] | if .place != "unseen" then .
+        elif $visible | not then . + {place: "unknown", reason: "visibility"}
+        elif $fresh | not then . + {place: "unknown", reason: "indexing"}
+        else . + {place: "absent"} end) +
+      if .asked != .key and .asked != .id then {asked} else {} end)), reads: $reads, reconciled: $fresh}' \
+    "$2 $_jira_places" -cs --argjson visible "$_jira_visible" --argjson reads "$_jira_attempt" \
+    --arg reconciled "$_jira_reconcile"
+}
+
+# jira_board_places BOARD CHAVES [board|backlog]
+# Mostra onde cada issue está em relação ao board, sem alterar nada. BOARD é o ID numérico
+# ou o objeto guardado em memória (ver _jira_board_ref). Em issues, cada chave traz status,
+# sprint (se houver) e place:
+#   board    no board e fora do backlog       backlog  no backlog do board
+#   sprint   em um sprint futuro              outside  em board Scrum, sem sprint
+#   absent   ausência comprovada: a issue existe, o board é visível para esta conta e a
+#            leitura reconciliada não a trouxe em nenhuma das duas listas
+#   unknown  sem conclusão. reason: visibility (o Jira não mostrou nenhuma issue do board),
+#            indexing (o índice pode estar atrasado), incomplete (a listagem foi cortada) ou
+#            backlog (o board não deixou ler o backlog)
+# notFound lista as chaves inexistentes ou sem permissão. Com o terceiro argumento, relê
+# algumas vezes até todas estarem no lugar esperado. Devolve 14 se alguma não estiver, ou,
+# sem ele, se alguma ficar unknown ou notFound. complete é true só com o código 0.
+jira_board_places() {
+  local IFS=$' \t\n'
+  local _jira_expected="${3:-}" _jira_ref _jira_keys _jira_board _jira_found _jira_issues _jira_report
+  case "$_jira_expected" in
+    '' | board | backlog) ;;
+    *) _jira_local_error "O lugar esperado deve ser board ou backlog."; return 10 ;;
+  esac
+  jira_require_init || return 10
+  _jira_ref="$(_jira_board_ref "${1:-}")" || return 10
+  _jira_keys="$(_jira_key_list "${2:-}")" || return 10
+  _jira_board="$(_jira_board_read "$_jira_ref")" || return $?
+  _jira_found="$(_jira_resolve_issues "$_jira_keys")" || return $?
+  _jira_issues="$(_jira_select .found "$_jira_found" -c)" || return $?
+  _jira_issues="$(_jira_locate "$_jira_board" "$_jira_issues" "$_jira_expected")" || return $?
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_report="$(_jira_select '.[2] as $seen | {board: .[0], issues: $seen.issues, notFound: .[1].missing,
+      reads: $seen.reads, reconciled: $seen.reconciled} |
+    . + {complete: (.notFound == [] and all(.issues[];
+      if $expected == "" then .place != "unknown" else .place == $expected end))}' \
+    "$_jira_board $_jira_found $_jira_issues" -cs --arg expected "$_jira_expected")" || return $?
+  printf '%s\n' "$_jira_report"
+  [ "$(_jira_select .complete "$_jira_report")" = true ] || return 14
 }

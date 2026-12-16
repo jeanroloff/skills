@@ -275,6 +275,17 @@ jira_curl -X POST \
 
 A resposta HTTP `204` indica sucesso. Esta operação adiciona/move issues do Backlog para o board; ela não deve ser substituída apenas por uma edição de status ou do campo de rank.
 
+Conferir onde as issues estão, sem alterar nada:
+
+```bash
+jira_board_places BOARD_ID "PROJ-123,PROJ-124"
+jira_board_places BOARD_ID "PROJ-123,PROJ-124" board
+```
+
+`place` diz o lugar de cada issue: `board`, `backlog`, `sprint` (sprint futuro), `outside` (board Scrum, sem sprint), `absent` ou `unknown`. A listagem do board inclui as issues do backlog, então não usá-la sozinha como prova, nem status, rank ou lista vazia. `absent` é ausência comprovada. `unknown` é falta de conclusão, e `reason` diz por quê: `visibility` (a conta pode não enxergar o board), `indexing` (o índice pode estar atrasado), `incomplete` ou `backlog`. `notFound` lista chaves inexistentes ou sem permissão.
+
+Com o terceiro argumento, a função relê por alguns segundos até as issues chegarem ao lugar esperado (`JIRA_VERIFY_ATTEMPTS`, padrão 4, de 1 a 10 leituras). O código `14` indica que alguma não foi confirmada. Isso não autoriza repetir a movimentação: a leitura pode só estar atrasada.
+
 ## Leitura De Descrições E Comentários
 
 Descrição e comentários vêm em ADF. Para obter o texto, passar um documento por vez:
