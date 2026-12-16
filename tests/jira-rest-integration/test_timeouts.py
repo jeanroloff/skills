@@ -51,7 +51,7 @@ class Timeouts(Case):
 
     def test_invalid_settings_send_nothing(self):
         for name in ('JIRA_CONNECT_TIMEOUT', 'JIRA_MAX_TIME', 'JIRA_STALL_TIMEOUT'):
-            for value in ('0', '-1', '1.5', 'abc', '1 --insecure'):
+            for value in ('0', '-1', '1.5', 'abc', '1 --insecure', '010', '1000000', '99999999999999999999'):
                 result = self.run_shell(WRITE, env={name: value})
                 self.assertFailed(result, 10)
                 self.assertIn(name, result.err)

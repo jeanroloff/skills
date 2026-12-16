@@ -27,7 +27,7 @@
 # chamada antes do envio e, fora isso, o código do próprio curl.
 #
 # Ajustes operacionais, lidos do shell ou do ambiente e nunca de .jira-integration.
-# Inteiros maiores que zero, em segundos, exceto o número de tentativas:
+# Inteiros de 1 a 999999, em segundos, exceto o número de tentativas:
 #   JIRA_CONNECT_TIMEOUT  conexão e TLS, em toda chamada (padrão 10)
 #   JIRA_MAX_TIME         requisição JSON completa (padrão 60)
 #   JIRA_STALL_TIMEOUT    transferência parada, em toda chamada (padrão 60)
@@ -373,8 +373,8 @@ _jira_curl_credentials() {
 _jira_setting() {
   case "$3" in
     '') printf '%s\n' "$2" ;;
-    *[!0-9]* | 0*)
-      printf '%s\n' "$1 deve ser um número inteiro maior que zero." >&2
+    *[!0-9]* | 0* | ???????*)
+      printf '%s\n' "$1 deve ser um número inteiro entre 1 e 999999." >&2
       return 1
       ;;
     *) printf '%s\n' "$3" ;;
