@@ -41,6 +41,23 @@ def prose(path):
     return re.sub(r'(?ms)^```.*?^```$', '', path.read_text(encoding='utf-8'))
 
 
+def functions():
+    """Corpo de cada função do helper."""
+    source = harness.HELPER.read_text(encoding='utf-8')
+    return dict(re.findall(r'(?ms)^(_?jira_\w+)\(\) \{\n(.*?)^\}$', source))
+
+
+def writers():
+    """Funções públicas que, direta ou indiretamente, enviam uma requisição de escrita."""
+    bodies = {name: re.sub(r'(?m)^\s*#.*$', '', body) for name, body in functions().items()}
+    found = {name for name, body in bodies.items() if re.search(r'_jira_request (write|idempotent)\b', body)}
+    while True:
+        more = {name for name, body in bodies.items() if found & set(re.findall(r'_?jira_\w+', body))} - found
+        if not more:
+            return {name for name in found if not name.startswith('_')}
+        found |= more
+
+
 def status(number, name, category):
     return {'id': str(number), 'name': name, 'statusCategory': {'key': category}}
 
