@@ -135,7 +135,6 @@ A chave do projeto é o começo do código das issues: em PROJ-123, é PROJ. O a
 3. Como o time trabalha: Scrum, Kanban ou sem board.
 4. Onde uma issue nova deve ficar.
 5. Opcional: labels padrão, e se as issues novas devem ser atribuídas a você.
-6. Se o `.jira-memories` entra no Git, para o time compartilhar, ou no `.gitignore`.
 
 Uma conversa típica:
 
@@ -146,13 +145,14 @@ Agente: Li o projeto PROJ: 2 tipos de issue, 4 status e o board 7 (Board, Kanban
         1. O time trabalha em Kanban nesse board, certo?
         2. Issues novas devem ir para o board ou ficar no backlog? Sugiro o board.
         3. Opcional: alguma label padrão? Atribuo as issues novas a você?
-        4. O .jira-memories entra no Git, para o time usar, ou vai para o .gitignore?
 
-Você:   1. Sim. 2. Board. 3. Label minha-tag, e pode atribuir a mim. 4. Entra no Git.
+Você:   1. Sim. 2. Board. 3. Label minha-tag, e pode atribuir a mim.
 
 Agente: Criei o .jira-memories com 2 tipos, 4 status, as colunas do board 7 e 2 transições.
         Ainda não conheço as transições que saem de To Do, Code Review e Done em Task, nem
         as de Bug. Elas entram conforme o uso.
+        O arquivo é só seu e ficou fora do Git: acrescentei .jira-memories ao .gitignore.
+        Issues novas vão para o board 7, com a label minha-tag e atribuídas a você.
         Daqui em diante, registro sozinho nesse arquivo o que o Jira confirmar e aviso.
 ```
 
@@ -204,7 +204,7 @@ transitions:
         to: "Code Review"
 ```
 
-O arquivo não tem token, nomes de pessoas, emails nem conteúdo de tickets. Você pode editá-lo à mão. O formato completo está em [memory.md](references/memory.md).
+O arquivo é pessoal e não é versionado: cada pessoa do time faz a própria configuração inicial, com as próprias preferências. Ele não tem token, nomes de pessoas, emails nem conteúdo de tickets. Você pode editá-lo à mão. O formato completo está em [memory.md](references/memory.md).
 
 ### Como a memória cresce
 
@@ -225,7 +225,8 @@ Sem o `.jira-memories`, a skill também funciona. Ela só consulta e pergunta ma
 |---|---|
 | "Analise a PROJ-123 e diga o que falta" | Lê a issue, os vínculos e os comentários recentes e responde. Não altera nada |
 | "Quais issues minhas estão em andamento?" | Busca por JQL e lista chave, título, status e link |
-| "Crie uma Task para corrigir o login, com os padrões do projeto" | Mostra o plano, cria a issue com as labels e o responsável padrão e a leva ao destino configurado |
+| "Crie uma Task para corrigir o login" | Mostra o plano, cria a issue com as suas labels e o seu responsável padrão e a leva ao destino que você escolheu na configuração, sem perguntar de novo |
+| "Crie uma Task para revisar o contrato e deixe no backlog" | O pedido prevalece sobre o destino padrão: só cria |
 | "Ponha a PROJ-123 no sprint atual" | Descobre o sprint ativo, move e confere |
 | "Assuma e inicie a PROJ-123" | Atribui a você e passa para In Progress |
 | "Passe a PROJ-123 para Code Review e comente o link do PR" | Muda o status, confere e só então publica o comentário |

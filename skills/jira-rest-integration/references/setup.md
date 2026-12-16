@@ -53,7 +53,6 @@ Faça todas as perguntas em uma só mensagem, curtas e com a sugestão que a lei
 2. **Como o time trabalha:** Scrum, Kanban ou sem board.
 3. **Onde uma issue nova deve ficar.** Sugira conforme a tabela.
 4. **Opcionais:** labels padrão, e se as issues novas devem ser atribuídas a quem configurou.
-5. **Versionar ou ignorar** o `.jira-memories` no Git. Versionado, o time compartilha os IDs. Ele não tem segredos.
 
 | Board | O que muda | Destino sugerido |
 |---|---|---|
@@ -69,7 +68,6 @@ Li o projeto PROJ: 2 tipos de issue, 4 status e o board 7 (Board, Kanban com bac
 1. O time trabalha em Kanban nesse board, certo?
 2. Issues novas devem ir para o board ou ficar no backlog? Sugiro o board.
 3. Opcional: alguma label padrão? Atribuo as issues novas a você?
-4. O .jira-memories entra no Git, para o time usar, ou vai para o .gitignore?
 ```
 
 Em um board Scrum, troque a segunda pergunta por: "Issues novas devem entrar no sprint ativo ou esperar no backlog até o planejamento?"
@@ -168,7 +166,13 @@ YAML
 (set -C; cat "$proposta" > "$(jira_memories_path)")
 ```
 
-Depois, aplique a escolha sobre o Git. Só acrescente `.jira-memories` ao `.gitignore` se o usuário pediu, e não faça commit por conta própria.
+`.jira-memories` é pessoal: cada pessoa tem o seu, com as próprias preferências, e ele não é versionado. Em um repositório Git, deixe-o fora do controle de versão sem perguntar, e avise:
+
+```bash
+git check-ignore -q .jira-memories || printf '%s\n' '.jira-memories' >> .gitignore
+```
+
+Se o arquivo já estiver versionado, o `.gitignore` não basta. Avise o usuário e sugira `git rm --cached .jira-memories`, sem executar por conta própria. Não faça commit.
 
 ### Arquivo que já existe
 
@@ -184,7 +188,8 @@ Grave só depois da concordância do usuário. Uma entrada que a leitura não tr
 
 Diga, em poucas linhas:
 
-- o que foi gravado e onde;
+- o que foi gravado e onde, e que o arquivo é pessoal e ficou fora do Git;
+- que issues novas seguirão as labels, o responsável e o destino escolhidos, sem nova pergunta a cada criação;
 - quais status ficaram sem transição conhecida, por tipo, e quais não aparecem no board;
 - como a memória cresce, com suas palavras: "Daqui em diante, registro sozinho neste arquivo o que o Jira confirmar, como um status ou uma transição nova, e aviso em uma linha. Para mudar suas preferências ou remover algo, pergunto antes. Isso não me autoriza a alterar nada no Jira."
 
