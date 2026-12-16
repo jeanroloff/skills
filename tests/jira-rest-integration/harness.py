@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -112,11 +113,12 @@ class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
 
-    def __init__(self, context, cases):
-        super().__init__(('127.0.0.1', 0), _Handler)
+    def __init__(self, context, cases, port=0):
+        super().__init__(('::1' if self.address_family == socket.AF_INET6 else '127.0.0.1', port), _Handler)
         self.context = context
         self.cases = cases
         self.origin = f'https://localhost:{self.server_address[1]}'
+        self.mirror = None
 
     def finish_request(self, request, client_address):
         # O aperto de mão TLS ocorre na thread da conexão, sem travar o accept.
@@ -125,6 +127,39 @@ class _Server(http.server.ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         pass
+
+    def start(self):
+        threading.Thread(target=self.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
+
+    def stop(self):
+        for server in (self, self.mirror):
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+
+
+class _MirrorServer(_Server):
+    address_family = socket.AF_INET6
+
+
+def _serve(context, cases):
+    """Inicia o simulador em 127.0.0.1 e, na mesma porta, em ::1.
+
+    `localhost` resolve para os dois endereços, e o curl tenta ::1 primeiro. Se nada
+    escutar lá, o sistema pode sortear como porta de origem a própria porta de destino:
+    a conexão se fecha sobre si mesma e o curl recebe o próprio ClientHello (erro 35),
+    cerca de uma vez a cada 16 mil conexões. Com um ouvinte em ::1 isso não ocorre.
+    """
+    server = _Server(context, cases)
+    try:
+        server.mirror = _MirrorServer(context, cases, server.server_address[1])
+    except OSError:
+        # Sem IPv6, ou porta já ocupada em ::1: nos dois casos o problema não ocorre.
+        pass
+    for each in (server, server.mirror):
+        if each is not None:
+            each.start()
+    return server
 
 
 # Registrador comum a todos os comandos externos observados.
@@ -173,11 +208,8 @@ class Lab:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(str(cert), str(key))
         # Duas origens distintas (portas) para os testes de isolamento de credencial.
-        self.main = _Server(context, self.cases)
-        self.other = _Server(context, self.cases)
-        for server in (self.main, self.other):
-            threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05},
-                             daemon=True).start()
+        self.main = _serve(context, self.cases)
+        self.other = _serve(context, self.cases)
         # `bin` é usado por todos os casos. `bin_all` registra também as ferramentas
         # auxiliares e fica para os casos que procuram segredos, por ser mais lento.
         self.bin, self.bin_all = self.root / 'bin', self.root / 'bin-all'
@@ -190,8 +222,7 @@ class Lab:
 
     def close(self):
         for server in (self.main, self.other):
-            server.shutdown()
-            server.server_close()
+            server.stop()
         shutil.rmtree(self.root, ignore_errors=True)
 
 
