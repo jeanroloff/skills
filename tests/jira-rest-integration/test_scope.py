@@ -55,12 +55,15 @@ jira_transition_to DEMO-1 Feito
 jira_comment_mark DEMO-1
 jira_find_comment DEMO-1 texto
 jira_advance_issue DEMO-1 --to "A fazer" --comment texto
+jira_create_issue_file nova.json; jira_create_issue_file --plan nova.json
 '''
 
 
 class Scope(Case):
     def prepare_all(self):
         (self.project / 'payload.json').write_text('{"fields":{"summary":"novo"}}')
+        (self.project / 'nova.json').write_text(
+            '{"fields":{"summary":"nova","project":{"key":"D"},"issuetype":{"name":"Task"}}}')
         for status, body in ((200, ISSUE), (200, ISSUE), (200, ISSUE), (200, ISSUE), (200, {'issues': []}), (200, {'issues': []}),
                              (200, {'comments': []}), (200, {'comments': [], 'total': 0}),
                              (200, ISSUE), (200, {'comments': [], 'total': 0}),
@@ -75,7 +78,8 @@ class Scope(Case):
                              (200, ISSUE), (200, {'transitions': [OPTION]}), (204, None),
                              (200, {**ISSUE, 'fields': {**ISSUE['fields'], 'status': OPTION['to']}}),
                              (200, {'comments': [], 'total': 0}), (200, {'comments': [], 'total': 0}),
-                             (200, ISSUE), (200, {'comments': [], 'total': 0}), (201, {'id': '8'})):
+                             (200, ISSUE), (200, {'comments': [], 'total': 0}), (201, {'id': '8'}),
+                             (201, {'id': '1', 'key': 'DEMO-3'})):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):

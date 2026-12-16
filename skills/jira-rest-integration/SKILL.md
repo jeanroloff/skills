@@ -218,7 +218,27 @@ Criar issue, após confirmação:
 jira_create_issue PROJ "Resumo da issue" Task "Descrição da issue"
 ```
 
-Em `jira_create_issue` e `jira_add_comment`, o texto é simples: uma linha em branco separa parágrafos e as outras quebras de linha são mantidas dentro do parágrafo. Markdown e marcação wiki não são interpretados. A descrição é opcional e é omitida quando vazia. Comentário vazio é recusado. Para formatação rica (listas, links, menções, blocos de código), enviar um documento ADF pronto no arquivo de `jira_edit_issue_file`, que não é convertido. Nós de texto ADF nunca podem ser vazios.
+Com labels, responsável, campos personalizados ou descrição formatada, criar a partir de um arquivo com o corpo da API:
+
+```bash
+jira_create_issue_file --plan nova-issue.json
+jira_create_issue_file nova-issue.json
+```
+
+```json
+{"fields": {
+  "project": {"key": "PROJ"},
+  "issuetype": {"name": "Task"},
+  "summary": "Resumo da issue",
+  "labels": ["minha-tag"],
+  "assignee": {"id": "ACCOUNT_ID"},
+  "customfield_10010": {"value": "Opção"}
+}}
+```
+
+`--plan` valida e mostra o payload sem enviar nada. Projeto, tipo e resumo são obrigatórios, e `description` só aceita um documento ADF. Outros campos obrigatórios dependem do projeto: se faltar algum, o Jira recusa com `40`, nada é criado e o nome do campo aparece em stderr. A criação é enviada uma única vez e a resposta traz `id` e `key`: registrá-los antes de qualquer outro passo. Depois de um resultado incerto (`12`, `48` ou `1xx`), procurar a issue pelo resumo antes de pensar em criar outra.
+
+Em `jira_create_issue` e `jira_add_comment`, o texto é simples: uma linha em branco separa parágrafos e as outras quebras de linha são mantidas dentro do parágrafo. Markdown e marcação wiki não são interpretados. A descrição é opcional e é omitida quando vazia. Comentário vazio é recusado. Para formatação rica (listas, links, menções, blocos de código), enviar um documento ADF pronto no arquivo de `jira_create_issue_file` ou `jira_edit_issue_file`, que não é convertido. Nós de texto ADF nunca podem ser vazios.
 
 Editar issue, após confirmação. O arquivo contém o corpo da edição, com `fields` e/ou `update`, e é enviado como está:
 

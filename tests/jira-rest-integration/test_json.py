@@ -25,6 +25,7 @@ WRITES = {
     'jira_add_comment D-1 texto': (201, {'id': '1'}),
     'jira_transition_issue D-1 21': (204, None),
     'jira_create_issue D resumo': (201, {'id': '1', 'key': 'D-2', 'self': 'x'}),
+    'jira_create_issue_file nova.json': (201, {'id': '1', 'key': 'D-2', 'self': 'x'}),
     'jira_edit_issue_file D-1 edit.json': (204, None),
     'jira_link_issues D-1 D-2': (201, None),
 }
@@ -35,6 +36,8 @@ class Json(Case):
     def setUp(self):
         super().setUp()
         (self.project / 'edit.json').write_text('{"fields":{"summary":"novo"}}')
+        (self.project / 'nova.json').write_text(
+            '{"fields":{"summary":"nova","project":{"key":"D"},"issuetype":{"name":"Task"}}}')
 
     def codes(self, calls, setup=''):
         """Roda cada chamada e devolve os códigos. Qualquer stdout delas é proibido."""
@@ -57,7 +60,7 @@ class Json(Case):
         result = self.run_shell('set -euo pipefail; jira_init\n' + '\n'.join((*READS, *WRITES)))
         self.assertOk(result)
         self.assertEqual(result.err, '')
-        self.assertEqual([r.method for r in self.requests], ['GET'] * len(READS) + ['POST'] * 3 + ['PUT', 'POST'])
+        self.assertEqual([r.method for r in self.requests], ['GET'] * len(READS) + ['POST'] * 4 + ['PUT', 'POST'])
         for request in self.requests[len(READS):]:
             self.assertEqual(request.headers['Content-Type'], 'application/json')
             self.assertIsInstance(request.json, dict)

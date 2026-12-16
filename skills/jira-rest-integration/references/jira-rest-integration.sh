@@ -49,7 +49,7 @@
 # vai para stdout e o código é o da falha, como nas demais.
 # jira_issue_context e jira_issues_context seguem a mesma regra.
 #
-# Fluxos com mais de uma etapa (jira_advance_issue) são a exceção à regra "erro = stdout
+# Os fluxos com relatório (jira_advance_issue e os planos) são a exceção à regra "erro = stdout
 # vazio": depois da leitura inicial, sempre imprimem um relatório em uma linha JSON, mesmo
 # quando uma etapa falha, porque sem ele não há como retomar. Antes disso, nada foi enviado
 # e stdout fica vazio. O relatório tem:
@@ -573,6 +573,22 @@ _jira_retry_wait() {
   printf '%s\n' "$_jira_wait"
 }
 
+# _jira_mentioned_issue CORPO
+# Última proteção para uma criação cujo corpo chegou cortado ou não pôde ser lido: se ele
+# cita uma chave de issue, ela vai para stderr. Não depende de nenhum processo externo.
+_jira_mentioned_issue() {
+  local IFS=$' \t\n'
+  local _jira_mention="${1#*\"key\"}"
+  [ "$_jira_mention" != "$1" ] || return 0
+  _jira_mention="${_jira_mention#*\"}"
+  _jira_mention="${_jira_mention%%\"*}"
+  [ "${#_jira_mention}" -le 80 ] || return 0
+  case "$_jira_mention" in
+    *[!A-Za-z0-9_-]*) ;;
+    [A-Z]*-[0-9]*) printf '%s\n' "A resposta menciona a issue $_jira_mention. Confira-a antes de qualquer nova criação." >&2 ;;
+  esac
+}
+
 # _jira_request CLASSE ESPERADO MÉTODO URL [CORPO]
 # Camada JSON sobre jira_curl. Imprime o corpo só em caso de sucesso.
 #   CLASSE    read: sem efeito no Jira, inclusive POST de pesquisa
@@ -682,6 +698,7 @@ _jira_request() {
     fi
     printf '%s\n' "Resultado desconhecido (curl $_jira_code): a operação pode ter sido aplicada." \
       "Confira no Jira antes de repetir." >&2
+    _jira_mentioned_issue "$_jira_output"
     return 12
   fi
 
@@ -697,6 +714,7 @@ _jira_request() {
     fi
     printf '%s\n' "Resultado desconhecido: HTTP $_jira_status com um corpo inesperado." \
       "Confira no Jira antes de repetir." >&2
+    _jira_mentioned_issue "$_jira_output"
     return 12
   fi
   case "$_jira_output" in
@@ -799,11 +817,13 @@ _jira_payload_check() {
   fi
 }
 
-# _jira_payload_file ARQUIVO [edit|transition]
+# _jira_payload_file ARQUIVO [edit|transition|create]
 # Imprime o conteúdo de um payload de edição depois de validá-lo. Aceita - para
 # ler da entrada padrão. O conteúdo é enviado como está, sem ser reescrito, o que
 # preserva documentos ADF com listas, links, menções e blocos de código. Com
-# transition, são os campos que acompanham uma transição, sem escolher qual.
+# transition, são os campos que acompanham uma transição, sem escolher qual. Com create,
+# projeto, tipo e resumo são obrigatórios. Os demais campos obrigatórios variam por
+# projeto, e o Jira os aponta ao recusar a criação.
 _jira_payload_file() {
   local IFS=$' \t\n'
   local _jira_file="$1" _jira_kind="${2:-edit}" _jira_payload _jira_problem
@@ -818,11 +838,12 @@ _jira_payload_file() {
     *) _jira_local_error "O payload está vazio."; return 10 ;;
   esac
   _jira_problem="$(\jq -rs --arg kind "$_jira_kind" '
-    {edit: "edição", transition: "transição"}[$kind] as $label |
+    {edit: "edição", transition: "transição", create: "criação"}[$kind] as $label |
+    def given: (type == "string" and test("\\S")) or type == "number";
     if length != 1 or (.[0] | type) != "object" then "O payload deve ser um único objeto JSON."
     else .[0] |
       (keys - ["fields", "update", "historyMetadata", "properties"] -
-        (if $kind == "edit" then ["transition"] else [] end)) as $unknown |
+        (if $kind == "transition" then [] else ["transition"] end)) as $unknown |
       if ($unknown | length) > 0 then
         "Chave incompatível com a \($label) de issue: \($unknown | join(", ")). Use fields ou update."
       elif length == 0 then "O payload não altera nada."
@@ -831,7 +852,19 @@ _jira_payload_file() {
       elif any(.. | objects | select(.type == "doc" and (.content | type) == "array") | .. | objects;
                .type == "text" and (.text | type) == "string" and .text == "") then
         "O payload tem um nó de texto ADF vazio, o que o Jira não aceita."
-      else "" end
+      elif $kind != "create" then ""
+      else (.fields // {}) |
+        if any(.project | objects | .key, .id; given) | not then "Informe fields.project com key ou id."
+        elif any(.issuetype | objects | .name, .id; given) | not then "Informe fields.issuetype com name ou id."
+        elif (.summary | type) != "string" or (.summary | given | not) then "Informe fields.summary com texto."
+        elif .summary | test("[\n\r]") then "fields.summary não pode ter quebra de linha."
+        elif (.description | type | IN("object", "null")) | not then "fields.description deve ser um documento ADF."
+        elif .labels != null and (.labels | type != "array" or any(.[]; type != "string" or test("^$|\\s"))) then
+          "fields.labels deve ser uma lista de textos sem espaços."
+        elif .assignee != null and (any(.assignee | objects | .id, .accountId; given) | not) then
+          "fields.assignee deve ser null ou um objeto com id, o accountId do responsável."
+        else "" end
+      end
     end' <<<"$_jira_payload" 2>/dev/null)" || _jira_problem="O payload não é JSON válido."
   [ -z "$_jira_problem" ] || { _jira_local_error "$_jira_problem"; return 10; }
   printf '%s\n' "$_jira_payload"
@@ -2105,17 +2138,60 @@ jira_transition_to() {
   _jira_transition_step "$_jira_target" "$_jira_chosen" "$_jira_known" "$_jira_fields" "$_jira_state"
 }
 
+# _jira_create_send PAYLOAD
+# Único ponto que envia uma criação, uma só vez. Imprime id, key e self.
+_jira_create_send() {
+  local _jira_url _jira_code=0
+  _jira_url="$(jira_api_url issue)" || return 10
+  _jira_request write 'has("id") and (.key | type == "string")' POST "$_jira_url" "$1" || _jira_code=$?
+  ! _jira_exit_is_uncertain "$_jira_code" ||
+    printf '%s\n' "A issue pode ter sido criada. Procure-a pelo resumo antes de qualquer nova criação." >&2
+  return "$_jira_code"
+}
+
+# jira_create_issue_file [--plan] ARQUIVO
+# Cria uma issue a partir do corpo de "Create issue" (fields e, se preciso, update), com
+# labels, responsável, campos personalizados e ADF rico. Use - para stdin. O conteúdo é
+# validado e enviado como está. Imprime a resposta do Jira, com id e key, assim que ela
+# chega. --plan imprime um relatório (ver o início do arquivo) com o payload, sem enviar.
+jira_create_issue_file() {
+  local IFS=$' \t\n'
+  local _jira_mode=run _jira_file='' _jira_payload _jira_compact _jira_target
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --plan) _jira_mode=plan ;;
+      --*) _jira_local_error "Opção desconhecida: $1."; return 10 ;;
+      *)
+        [ -z "$_jira_file" ] || { _jira_local_error "Informe um único arquivo de payload."; return 10; }
+        _jira_required "o arquivo de payload" "$1" || return 10
+        _jira_file="$1"
+        ;;
+    esac
+    shift
+  done
+  _jira_required "o arquivo de payload" "$_jira_file" || return 10
+  _jira_payload="$(_jira_payload_file "$_jira_file" create)" || return 10
+  jira_require_init || return 10
+  if [ "$_jira_mode" = run ]; then
+    _jira_create_send "$_jira_payload"
+    return $?
+  fi
+  _jira_compact="$(_jira_select . "$_jira_payload" -c)" || return 10
+  _jira_target="$(_jira_select '.fields | {project, issuetype}' "$_jira_payload" -c)" || return 10
+  _jira_report create-issue plan 0 "$_jira_target" "{\"payload\":\"$(_jira_digest "$_jira_compact")\"}" \
+    "$(_jira_step create pending 0 "{\"payload\":$_jira_compact}")"
+}
+
 jira_create_issue() {
   local _jira_project_key="${1:-}"
   local _jira_summary="${2:-}"
   local _jira_issue_type="${3:-Task}"
   local _jira_description="${4:-}"
-  local _jira_url _jira_payload
+  local _jira_payload
   _jira_required "a chave do projeto" "$_jira_project_key" || return 10
   _jira_required "o resumo" "$_jira_summary" || return 10
   _jira_required "o tipo da issue" "$_jira_issue_type" || return 10
   jira_require_init || return 10
-  _jira_url="$(jira_api_url issue)" || return 10
   _jira_payload="$(
     \jq -n \
       --arg project "$_jira_project_key" \
@@ -2132,7 +2208,7 @@ jira_create_issue() {
   )" || _jira_payload=''
   _jira_payload_check "$_jira_payload" '.fields.summary | type == "string"' || return 10
 
-  _jira_request write 'has("id") and (.key | type == "string")' POST "$_jira_url" "$_jira_payload"
+  _jira_create_send "$_jira_payload"
 }
 
 # jira_edit_issue_file CHAVE ARQUIVO
