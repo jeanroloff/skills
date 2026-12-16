@@ -10,6 +10,7 @@ READS = {
     'jira_search "project = D"': {'issues': []},
     'jira_search_all "project = D"': {'issues': []},
     'jira_get_comments D-1': {'comments': []},
+    'jira_recent_comments D-1': {'comments': [], 'total': 0},
     'jira_list_transitions D-1': {'transitions': []},
     'jira_transition_names D-1': {'transitions': []},
     'jira_fields': [],

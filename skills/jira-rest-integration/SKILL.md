@@ -133,8 +133,11 @@ A saída é `{"issues":[...],"complete":...,"stoppedBy":...,"count":...,"pages":
 Buscar comentários:
 
 ```bash
+jira_recent_comments PROJ-123 5
 jira_get_comments PROJ-123
 ```
+
+`jira_recent_comments CHAVE [N]` devolve os N comentários mais recentes (padrão 5), do mais novo para o mais antigo, em `.comments`. `count` informa quantos foram lidos e `total` quantos existem. Ao resumir um recorte, dizer que é um recorte: "5 de 37 comentários". `jira_get_comments` mantém o comportamento anterior: uma única página na resposta original, na ordem padrão do Jira e sem garantia de trazer tudo.
 
 Adicionar comentário, após confirmação:
 

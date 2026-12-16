@@ -26,16 +26,18 @@
 #   40 a 99  HTTP 4xx: status = código + 360 (404 vira 44, 429 vira 69)
 #   100 a 125  HTTP 5xx: status = código + 400 (503 vira 103)
 #
-# Leituras de várias páginas (jira_search_all) devolvem um único objeto com os itens
-# e, sempre, estes campos:
+# Leituras com limite ou várias páginas (jira_search_all, jira_recent_comments)
+# devolvem um único objeto com os itens e, sempre, estes campos:
 #   complete   true só quando o servidor confirmou que não há mais itens
 #   stoppedBy  end: fim confirmado
 #              limit: o limite foi atingido e há mais itens
 #              server: o servidor parou antes do fim (sem próxima página utilizável,
 #              páginas sem itens novos ou aviso de truncamento)
 #   count, pages, limit   itens devolvidos, páginas lidas e limite em vigor
+#   total      só em comentários: quantos existem, segundo o Jira
 # O código 0 significa que veio tudo o que foi pedido: o conjunto inteiro ou o
-# limite que o próprio chamador passou. O código 14 significa que veio menos: o
+# limite que o próprio chamador passou. Em jira_recent_comments, o padrão de 5 também
+# conta como pedido, porque a função é um recorte por definição. O código 14 significa que veio menos: o
 # servidor parou antes, ou foi atingido o limite padrão, que ninguém pediu. Quando
 # uma página falha, nada vai para stdout e o código é o da falha, como nas demais.
 #
@@ -882,16 +884,18 @@ $4" || {
   }
 }
 
-# _jira_collection NOME LIMITE LIMITE_PEDIDO FIM PÁGINAS LINHAS
+# _jira_collection NOME LIMITE LIMITE_PEDIDO FIM PÁGINAS LINHAS [TOTAL]
 # Monta o objeto final a partir das linhas acumuladas e aplica a regra do código 14.
 # LIMITE_PEDIDO é vazio quando vale o limite padrão. FIM é end, limit ou server.
 _jira_collection() {
   local IFS=$' \t\n'
-  \jq -cn --arg name "$1" --argjson limit "$2" --arg stopped "$4" --argjson pages "$5" '
+  \jq -cn --arg name "$1" --argjson limit "$2" --arg stopped "$4" --argjson pages "$5" \
+    --argjson total "${7:-null}" '
     [inputs] | map(select(has("item")) | .item) as $items |
     (map(.warnings // [] | .[]) | unique) as $warnings |
     {($name): $items, complete: ($stopped == "end"), stoppedBy: $stopped,
       count: ($items | length), pages: $pages, limit: $limit} +
+    if $total == null then {} else {total: $total} end +
     if ($warnings | length) > 0 then {warnings: $warnings} else {} end
   ' <<<"$6" || {
     printf '%s\n' "Não foi possível reunir as páginas recebidas do Jira." >&2
@@ -1056,6 +1060,36 @@ jira_get_comments() {
   _jira_url="$(jira_api_url "issue/$1/comment")" || return 10
 
   _jira_request read '.comments | type == "array"' GET "$_jira_url"
+}
+
+# jira_recent_comments CHAVE [N]
+# Os N comentários mais recentes (padrão 5), do mais novo para o mais antigo. count
+# diz quantos foram lidos e total quantos existem.
+jira_recent_comments() {
+  local IFS=$' \t\n'
+  local _jira_limit="${2:-5}"
+  local _jira_url _jira_page _jira_step _jira_new _jira_dropped _jira_rest _jira_total _jira_chunk
+  local _jira_stopped=server
+  _jira_issue_ref "${1:-}" || return 10
+  _jira_count "O limite de comentários" "$_jira_limit" || return 10
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$1/comment" orderBy=-created "maxResults=$_jira_limit" startAt=0)" || return 10
+  _jira_page="$(_jira_request read '(.comments | type == "array") and (.total | type == "number")' \
+    GET "$_jira_url")" || return $?
+  _jira_step="$(_jira_page_items comments "$_jira_limit" '{}' "$_jira_page")" || return $?
+  {
+    read -r _jira_new _jira_dropped _jira_rest _jira_rest _jira_rest _jira_total
+    IFS= read -r _jira_rest
+    IFS= read -r _jira_rest
+    _jira_chunk="$(cat)"
+  } <<<"$_jira_step"
+  if [ "$_jira_new" -ge "$_jira_total" ] && [ "$_jira_dropped" -eq 0 ]; then
+    _jira_stopped=end
+  elif [ "$_jira_new" -ge "$_jira_limit" ]; then
+    _jira_stopped=limit
+  fi
+
+  _jira_collection comments "$_jira_limit" "$_jira_limit" "$_jira_stopped" 1 "$_jira_chunk" "$_jira_total"
 }
 
 jira_add_comment() {
