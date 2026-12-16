@@ -93,6 +93,12 @@ SCREEN = [meta('summary', True), meta('labels'), meta('customfield_10016', schem
           meta('customfield_10010', schema={'type': 'option'}, allowedValues=[{'id': '1', 'value': 'Opção'}])]
 
 
+TYPES = [{'id': '10', 'name': 'Task', 'subtask': False, 'statuses': [TODO, DOING, REVIEW, DONE]},
+         {'id': '11', 'name': 'Bug', 'subtask': False, 'statuses': [TODO, DOING, DONE]}]
+COLUMNS = [{'name': name, 'statuses': [{'id': s['id']} for s in found]}
+           for name, found in (('To Do', [TODO]), ('In Progress', [DOING, REVIEW]), ('Done', [DONE]))]
+
+
 class Tenant(Site):
     """Projeto PROJ com board 7: PROJ-123 e PROJ-124 no backlog, PROJ-130 e PROJ-456 no board."""
 
@@ -129,6 +135,16 @@ class Tenant(Site):
             found = [i for i in self.issues.values() if (not keys or i['key'] in keys)
                      and ('currentUser()' not in jql or ME in (i['creator'], i['assignee']))]
             return 200, {'issues': [self.core(i) for i in found[::-1]], 'isLast': True}, False
+        if path in ('/rest/api/3/project/PROJ', '/rest/api/3/project/1'):
+            return 200, {'id': '1', 'key': 'PROJ', 'name': 'Projeto Exemplo', 'lead': {'displayName': 'Pessoa Fictícia'}}, False
+        if path in ('/rest/api/3/project/PROJ/statuses', '/rest/api/3/project/1/statuses'):
+            return 200, TYPES, False
+        if path == '/rest/agile/1.0/board':
+            assert request.query['projectKeyOrId'] == '1'
+            board = {'id': 7, 'name': 'Board', 'type': self.kind, 'location': {'projectKey': 'PROJ'}}
+            return 200, {'values': [board], 'total': 1, 'isLast': True}, False
+        if path == '/rest/agile/1.0/board/7/configuration':
+            return 200, {'id': 7, 'columnConfig': {'columns': COLUMNS}}, False
         if path == '/rest/api/3/issueLink':
             self.links.append(request.json)
             return 201, None, False

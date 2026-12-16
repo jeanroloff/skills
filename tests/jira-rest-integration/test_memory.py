@@ -29,7 +29,8 @@ class Memory(Case):
     def defaults(self, **changes):
         project = self.memory['project']
         return {'site': self.memory['site'], 'project': project['key'], 'labels': project['default_labels'],
-                'assignee': project['default_assignee'], 'board': self.memory['board'], **changes}
+                'assignee': project['default_assignee'],
+                'board': {k: self.memory['board'][k] for k in ('id', 'type', 'default_destination')}, **changes}
 
     def call(self, command, code=0, **env):
         result = self.run_shell(f'set -euo pipefail; {command}', env={k: json.dumps(v) for k, v in env.items()})

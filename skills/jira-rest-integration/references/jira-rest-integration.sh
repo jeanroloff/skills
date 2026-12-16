@@ -2,8 +2,8 @@
 
 # Funções de shell para o Jira Cloud, para carregar com source em Bash 3.2 ou superior e Zsh.
 # Dependências: curl, jq 1.6 ou superior, git e awk. APIs usadas:
-#   /rest/api/3         core: issues, busca, comentários, transições, campos e vínculos
-#   /rest/agile/1.0     Jira Software: dados do board e movimentação entre backlog e board
+#   /rest/api/3         core: issues, busca, comentários, transições, campos, vínculos e projeto
+#   /rest/agile/1.0     Jira Software: dados dos boards e movimentação entre backlog e board
 #   /rest/software/1.0  Jira Software: leitura das issues do board e do backlog
 # Não usa endpoints internos e não atende Jira Server nem Data Center.
 #
@@ -56,8 +56,8 @@
 # recorte por definição. O código 14 significa que veio menos: o servidor parou antes,
 # ou foi atingido o limite padrão, que ninguém pediu. Quando uma página falha, nada
 # vai para stdout e o código é o da falha, como nas demais.
-# jira_issue_context, jira_issues_context, jira_create_fields e jira_edit_fields seguem a
-# mesma regra do código 14.
+# jira_issue_context, jira_issues_context, jira_create_fields, jira_edit_fields e
+# jira_project_metadata seguem a mesma regra do código 14.
 #
 # Os fluxos com relatório (jira_advance_issue, jira_create_and_place, jira_move_to_board,
 # jira_move_to_backlog e os planos) são a exceção à regra "erro = stdout
@@ -526,7 +526,9 @@ jira_api_url() {
 
 # jira_agile_url [CAMINHO] [nome=valor ...]
 # Como jira_api_url, para a API Agile do Jira Software, /rest/agile/1.0. Caminhos usados:
-#   GET  board/{boardId}           dados do board
+#   GET  board                     boards de um projeto, com projectKeyOrId
+#   GET  board/{boardId}           dados do board. Com /configuration, as colunas, e com
+#                                  /sprint, os sprints
 #   POST board/{boardId}/issue     move do backlog para o board, até 50 por chamada
 #   POST backlog/{boardId}/issue   devolve ao backlog do board, até 50 por chamada
 # As leituras de issues desta API (board/{boardId}/issue e /backlog) estão em retirada e
@@ -1472,29 +1474,33 @@ _jira_comments() {
 }
 
 # _jira_offset_pages NOME LIMITE LIMITE_PEDIDO TAMANHO CAMINHO [nome=valor ...]
-# Percorre uma listagem da API core paginada por startAt e total, com os itens em NOME, e
-# monta o objeto descrito no início do arquivo.
+# Percorre uma listagem paginada por startAt, com os itens em NOME, e monta o objeto
+# descrito no início do arquivo. O fim é dado por total ou, se a resposta não o trouxer, por
+# isLast. CAMINHO é da API core ou, com o prefixo agile:, da API Agile.
 _jira_offset_pages() {
   local IFS=$' \t\n'
   local _jira_name="$1" _jira_limit="$2" _jira_asked="$3" _jira_size="$4" _jira_path="$5"
   local _jira_url _jira_page _jira_step _jira_new _jira_dropped _jira_read _jira_rest _jira_total _jira_chunk
   local _jira_seen='{}' _jira_items='' _jira_stopped='' _jira_first_total=''
-  local _jira_start=0 _jira_count=0 _jira_pages=0
+  local _jira_start=0 _jira_count=0 _jira_pages=0 _jira_last _jira_builder=jira_api_url
   local _jira_newline='
 '
   shift 5
+  case "$_jira_path" in
+    agile:*) _jira_builder=jira_agile_url _jira_path="${_jira_path#agile:}" ;;
+  esac
   [ "$_jira_size" -le "$_jira_limit" ] || _jira_size="$_jira_limit"
 
   while [ -z "$_jira_stopped" ]; do
-    _jira_url="$(jira_api_url "$_jira_path" "$@" "maxResults=$_jira_size" "startAt=$_jira_start")" || return 10
-    _jira_page="$(_jira_request read "(.$_jira_name | type == \"array\") and (.total | type == \"number\")" \
-      GET "$_jira_url")" || {
+    _jira_url="$("$_jira_builder" "$_jira_path" "$@" "maxResults=$_jira_size" "startAt=$_jira_start")" || return 10
+    _jira_page="$(_jira_request read "(.$_jira_name | type == \"array\") and
+      ((.total | type == \"number\") or (.total == null and (.isLast | type == \"boolean\")))" GET "$_jira_url")" || {
       _jira_interrupted "$?" "$_jira_pages"
       return $?
     }
     _jira_step="$(_jira_page_items "$_jira_name" "$((_jira_limit - _jira_count))" "$_jira_seen" "$_jira_page")" || return $?
     {
-      read -r _jira_new _jira_dropped _jira_read _jira_rest _jira_rest _jira_total
+      read -r _jira_new _jira_dropped _jira_read _jira_rest _jira_last _jira_total
       IFS= read -r _jira_rest
       IFS= read -r _jira_seen
       _jira_chunk="$(cat)"
@@ -1508,7 +1514,9 @@ _jira_offset_pages() {
 
     if [ "$_jira_dropped" -gt 0 ]; then
       _jira_stopped=limit
-    elif [ "$_jira_start" -ge "$_jira_total" ]; then
+    elif [ "$_jira_total$_jira_last" = nulltrue ]; then
+      _jira_stopped=end
+    elif [ "$_jira_total" != null ] && [ "$_jira_start" -ge "$_jira_total" ]; then
       # Se a lista encolheu durante a leitura, as posições mudaram e um item
       # pode ter sido pulado. Faltando itens, também não há como afirmar o fim.
       if [ "$_jira_count" -ge "$_jira_total" ] && [ "$_jira_total" -ge "$_jira_first_total" ]; then
@@ -2418,6 +2426,243 @@ jira_edit_fields() {
   _jira_result="$(_jira_select '{key: $key} + (.fields | to_entries | map({id: .key, meta: .value}) | screen($names; true))' \
     "$_jira_result" -c --arg key "$1" --arg names "$_jira_names")" || return $?
   _jira_screen_result "$_jira_result"
+}
+
+# _jira_project_ref PROJETO
+# Chave ou ID do projeto. O valor entra no caminho da URL e na JQL.
+_jira_project_ref() {
+  local IFS=$' \t\n'
+  case "$1" in
+    '' | *[![:alnum:]_]*) _jira_local_error "Informe a chave ou o ID do projeto." ;;
+  esac
+}
+
+# _jira_project_statuses PROJETO
+# Tipos de issue do projeto, cada um com os status do workflow dele: [{id, name, subtask,
+# statuses: [{id, name, category}]}]. O Jira responde 404 tanto para projeto inexistente
+# quanto para projeto que a conta não pode ver.
+_jira_project_statuses() {
+  local _jira_url _jira_types _jira_code=0
+  _jira_url="$(jira_api_url "project/$1/statuses")" || return 10
+  _jira_types="$(_jira_request read 'type == "array" and all(.[]; .statuses | type == "array")' GET "$_jira_url")" ||
+    _jira_code=$?
+  if [ "$_jira_code" -eq 44 ]; then
+    printf '%s\n' "O projeto $1 não existe ou esta conta não pode vê-lo. Confira a chave, que vai em maiúsculas." >&2
+  fi
+  [ "$_jira_code" -eq 0 ] || return "$_jira_code"
+  _jira_select 'map({id: (.id | tostring), name, subtask: (.subtask == true), statuses: (.statuses | map(status | .id |= tostring))})' \
+    "$_jira_types" -c
+}
+
+# _jira_sprints_read BOARD_ID
+# Sprints ativos e futuros de um board, na coleção de _jira_offset_pages, em values. Um board
+# que não aceita sprints responde HTTP 400, que devolve 40.
+_jira_sprints_read() {
+  _jira_offset_pages values 1000 '' 50 "agile:board/$1/sprint" "state=active,future"
+}
+
+# _jira_board_detail BOARD TIPOS
+# O que muda o modo de trabalhar em um BOARD ({id, name, type, project}). Ver board em
+# jira_project_metadata. Devolve 14 se o Jira recusar uma das leituras.
+_jira_board_detail() {
+  local IFS=$' \t\n'
+  local _jira_id _jira_kind _jira_url _jira_config _jira_sprints=null _jira_back=null _jira_code=0 _jira_partial=0
+  local _jira_sprints_code=0 _jira_back_code=0
+  _jira_id="$(_jira_select .id "$1" -r)" || return $?
+  _jira_kind="$(_jira_select '.type // ""' "$1" -r)" || return $?
+  _jira_url="$(jira_agile_url "board/$_jira_id/configuration")" || return 10
+  _jira_config="$(_jira_request read '.columnConfig.columns | type == "array"' GET "$_jira_url")" || _jira_code=$?
+  case "$_jira_code" in
+    0) ;;
+    40 | 43 | 44) _jira_config=null _jira_partial=14 ;;
+    *) return "$_jira_code" ;;
+  esac
+  if [ "$_jira_kind" != kanban ]; then
+    _jira_sprints="$(_jira_sprints_read "$_jira_id")" || _jira_sprints_code=$?
+    case "$_jira_sprints_code" in
+      0 | 14) ;;
+      40) _jira_sprints=null ;;
+      43 | 44) _jira_sprints=null _jira_partial=14 ;;
+      *) return "$_jira_sprints_code" ;;
+    esac
+  fi
+  if [ "$_jira_kind" != scrum ]; then
+    _jira_back="$(_jira_board_page "board/$_jira_id/backlog" '' 1)" || _jira_back_code=$?
+    case "$_jira_back_code" in
+      0) ;;
+      40) _jira_back=null ;;
+      43 | 44) _jira_back=null _jira_partial=14 ;;
+      *) return "$_jira_back_code" ;;
+    esac
+  fi
+  # Uma lista vazia não prova que o recurso exista: nesse caso, o valor é null.
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_select '.[0] as $board | .[1] as $types | .[2] as $config | .[3] as $sprints | .[4] as $back |
+    (reduce $types[].statuses[] as $status ({}; .[$status.id] = ($status | {id, name}))) as $known |
+    ([$config.columnConfig.columns[]?.statuses[]?.id | tostring]) as $mapped |
+    def count($state): if $sprints == null then null else [$sprints.values[] | select(.state == $state)] | length end;
+    $board + {
+      columns: (if $config == null then null else $config.columnConfig.columns |
+        map({name, statuses: [.statuses[]? | $known[.id | tostring] // empty]}) end),
+      unmapped: (if $config == null then null else [$known[] | select(.id as $id | $mapped | index($id) | not)] end),
+      sprints: {
+        enabled: (if $board.type == "scrum" or ($sprints.values // []) != [] then true
+          elif $board.type == "kanban" or $sprints_code == "40" then false else null end),
+        active: count("active"), future: count("future")},
+      backlog: (if $board.type == "scrum" or ($back.issues // []) != [] then true
+        elif $back_code == "40" then false else null end)}' \
+    "$1 $2 $_jira_config $_jira_sprints $_jira_back" -cs --arg sprints_code "$_jira_sprints_code" \
+    --arg back_code "$_jira_back_code" || return $?
+  return "$_jira_partial"
+}
+
+# jira_project_metadata PROJETO [BOARD]
+# O que a configuração inicial precisa para montar .jira-memories, em um objeto:
+#   site        JIRA_URL em uso
+#   project     id, key e name
+#   issueTypes  id, name, subtask e statuses, com id, name e category (new, indeterminate ou
+#               done) de cada status do workflow daquele tipo
+#   boards      id, name, type e project (a chave do projeto em que o board fica, que pode ser
+#               outro) dos boards cujo filtro cita o projeto. [] se a conta não vê nenhum, e
+#               null se o Jira recusou a listagem
+#   board       detalhe de BOARD ou, sem ele, do único board do projeto. null se houver vários
+#               e nenhum for informado. Além dos campos de boards, traz:
+#                 columns   name e statuses de cada coluna, só com os status do projeto
+#                 unmapped  status do projeto sem coluna: issues neles não aparecem no board
+#                 sprints   enabled (true, false ou null, se não der para saber) e quantos há
+#                           em active e future
+#                 backlog   true, false ou null, se não der para saber
+#   incomplete  o que não veio inteiro: boards ou board. Com algo nela, complete é false e o
+#               código é 14
+# Não traz transições: ver jira_project_transitions. Projeto inexistente e projeto sem
+# permissão são a mesma resposta no Jira, HTTP 404, e devolvem 44. PROJETO é a chave, em
+# maiúsculas, ou o ID, e BOARD é o ID ou o objeto guardado em memória.
+jira_project_metadata() {
+  local IFS=$' \t\n'
+  local _jira_url _jira_project _jira_id _jira_types _jira_boards _jira_ref='' _jira_board=null _jira_missing=''
+  local _jira_result _jira_code=0
+  _jira_project_ref "${1:-}" || return 10
+  jira_require_init || return 10
+  [ -z "${2:-}" ] || _jira_ref="$(_jira_board_ref "$2")" || return 10
+  _jira_types="$(_jira_project_statuses "$1")" || return $?
+  _jira_url="$(jira_api_url "project/$1")" || return 10
+  _jira_project="$(_jira_request read '[.id, .key, .name] | all(.[]; type == "string")' GET "$_jira_url")" || return $?
+  _jira_id="$(_jira_select .id "$_jira_project" -r)" || return $?
+
+  _jira_boards="$(_jira_offset_pages values 1000 '' 50 agile:board "projectKeyOrId=$_jira_id")" || _jira_code=$?
+  case "$_jira_code" in
+    0) ;;
+    14) _jira_missing=boards ;;
+    40 | 43 | 44)
+      # Sem Jira Software, ou sem acesso a ele, o restante continua útil.
+      _jira_boards='{"values":null}' _jira_missing=boards
+      ;;
+    *) return "$_jira_code" ;;
+  esac
+  _jira_boards="$(_jira_select '.values | if . == null then null else map({id, name, type, project: .location.projectKey}) end' \
+    "$_jira_boards" -c)" || return $?
+
+  if [ -n "$_jira_ref" ]; then
+    _jira_board="$(_jira_board_read "$_jira_ref")" || return $?
+  elif [ -z "$_jira_missing" ]; then
+    _jira_board="$(_jira_select 'if length == 1 then .[0] else null end' "$_jira_boards" -c)" || return $?
+  fi
+  if [ "$_jira_board" != null ]; then
+    _jira_code=0
+    _jira_board="$(_jira_board_detail "$_jira_board" "$_jira_types")" || _jira_code=$?
+    case "$_jira_code" in
+      0) ;;
+      14) _jira_missing="$_jira_missing${_jira_missing:+,}board" ;;
+      *) return "$_jira_code" ;;
+    esac
+  fi
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_result="$(_jira_select '{site: $site, project: (.[0] | {id, key, name}), issueTypes: .[1], boards: .[2], board: .[3],
+      incomplete: ($missing | split(",")), complete: ($missing == "")}' \
+    "$_jira_project $_jira_types $_jira_boards $_jira_board" -cs --arg site "$JIRA_URL" --arg missing "$_jira_missing")" ||
+    return $?
+  printf '%s\n' "$_jira_result"
+  [ -n "$_jira_missing" ] || return 0
+  printf '%s\n' "Resultado parcial: o Jira não entregou tudo sobre $_jira_missing." >&2
+  return 14
+}
+
+# jira_project_transitions PROJETO [LIMITE]
+# Transições do workflow comprovadas por amostra, sem permissão de administrador. A API só
+# informa as transições de uma issue no status atual dela. Esta função lê as de até LIMITE
+# issues (padrão 12, máximo 50), uma para cada combinação de tipo e status, com preferência
+# para status ainda não vistos, e só guarda os metadados. Faz no máximo duas buscas. A saída traz:
+#   project      o PROJETO informado
+#   transitions  type, from, id, name, to e hasScreen de cada transição
+#   unknown      combinações de type e status sem transição conhecida, com reason:
+#                  noIssue     a busca não trouxe issue nessa situação
+#                  limit       havia issue, mas o LIMITE foi atingido
+#                  unreadable  a issue sumiu ou a conta não pode lê-la
+#                  empty       a issue não oferece transição a esta conta
+#   read         quantas issues foram consultadas
+#   complete     true se unknown estiver vazia
+# A amostra é um recorte por definição, então o código é 0 mesmo com complete false. Uma
+# transição com condições pode não valer para outra issue. Nenhuma chave de issue é mostrada.
+jira_project_transitions() {
+  local IFS=$' \t\n'
+  local _jira_limit="${2:-12}" _jira_types _jira_jql _jira_page _jira_more='{"issues":[]}' _jira_rest _jira_picks
+  local _jira_key _jira_pair _jira_options _jira_code _jira_found='' _jira_read=0
+  _jira_project_ref "${1:-}" || return 10
+  _jira_count "O limite de issues" "$_jira_limit" || return 10
+  [ "$_jira_limit" -le 50 ] || { _jira_local_error "O limite de issues vai até 50."; return 10; }
+  jira_require_init || return 10
+  _jira_types="$(_jira_project_statuses "$1")" || return $?
+  case "$1" in
+    *[!0-9]*) _jira_jql="project = \"$1\"" ;;
+    *) _jira_jql="project = $1" ;;
+  esac
+  _jira_page="$(_jira_search_page "$_jira_jql ORDER BY updated DESC" status,issuetype 100)" || return $?
+  # Status que as issues mais recentes não mostraram. Só há o que procurar se a busca não
+  # trouxe todas.
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_rest="$(_jira_select '.[0] as $types | .[1] as $page | [$page.issues[].fields.status.id | tostring] as $seen |
+    if $page.isLast == true or ($page.nextPageToken // "") == "" then "" else
+      [$types[].statuses[].id] | unique | map(select(. as $id | $seen | index($id) | not)) | join(",") end' \
+    "$_jira_types $_jira_page" -rs)" || return $?
+  if [ -n "$_jira_rest" ]; then
+    _jira_more="$(_jira_search_page "$_jira_jql AND status in ($_jira_rest) ORDER BY updated DESC" status,issuetype 100)" ||
+      return $?
+  fi
+  # Uma issue por combinação. Antes, uma de cada status, e só depois os demais tipos.
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_picks="$(_jira_select '.[0] as $types |
+    [.[1:][].issues[] | {key, type: (.fields.issuetype.id | tostring), status: (.fields.status.id | tostring)}] as $issues |
+    [$types[] | .id as $type | .statuses[] | .id as $status |
+      first($issues[] | select(.type == $type and .status == $status))] |
+    group_by(.status) | map(to_entries) | add // [] | sort_by(.key) | map(.value)' "$_jira_types $_jira_page $_jira_more" -cs)" ||
+    return $?
+  _jira_rest="$(_jira_select '.[] | "\(.key) \(.type):\(.status)"' "$_jira_picks" -r)" || return $?
+  while IFS=' ' read -r _jira_key _jira_pair; do
+    [ -n "$_jira_key" ] && [ "$_jira_read" -lt "$_jira_limit" ] || break
+    _jira_read=$((_jira_read + 1))
+    _jira_code=0
+    _jira_options="$(jira_transition_options "$_jira_key")" || _jira_code=$?
+    case "$_jira_code" in
+      0) ;;
+      43 | 44) _jira_options='{"transitions":null}' ;;
+      *) return "$_jira_code" ;;
+    esac
+    _jira_found="$_jira_found${_jira_found:+,}\"$_jira_pair\":$_jira_options"
+  done <<<"$_jira_rest"
+  # shellcheck disable=SC2016 # $ pertence ao jq
+  _jira_select '.[0] as $types | (.[1] | map("\(.type):\(.status)")) as $picks | .[2] as $found |
+    [$types[] | (. | {id, name}) as $type | .statuses[] | {type: $type, status: {id, name}} |
+      . + {pair: "\($type.id):\(.status.id)"}] as $pairs |
+    {project: $project,
+      transitions: [$pairs[] | . as $at | $found[.pair].transitions // [] | .[] |
+        {type: $at.type, from: $at.status, id, name, to, hasScreen}],
+      unknown: [$pairs[] | .pair as $pair | $found[$pair] as $read |
+        (if $read == null then (if $picks | index($pair) then "limit" else "noIssue" end)
+         elif $read.transitions == null then "unreadable"
+         elif $read.transitions == [] then "empty" else null end) as $reason |
+        select($reason != null) | {type, status, reason: $reason}],
+      read: $read} | . + {complete: (.unknown == [])}' \
+    "$_jira_types $_jira_picks {$_jira_found}" -cs --arg project "$1" --argjson read "$_jira_read"
 }
 
 # _jira_comment_step CHAVE TEXTO REFERÊNCIA MARCA [ANTERIOR] [REENVIAR] [ID_ANTERIOR]

@@ -64,6 +64,10 @@ jira_advance_issue PROJ-123 --to "Code Review" --comment "$(cat "$texto")" --ref
 
 Se a transição falhar, o comentário não sai. Se só o comentário falhar, retome com `--resume`, como em [writing.md](writing.md).
 
+## 4. Registrar o que foi aprendido
+
+Se a tarefa confirmou uma transição, um status ou um campo que não estava em `.jira-memories`, ou mostrou que um ID mudou, atualize o arquivo como em [memory.md](memory.md). Com `auto_update: true`, faça e avise em uma linha. Sem ele, proponha. O arquivo alterado não entra no commit do PR sem que o usuário peça.
+
 ## Comentários
 
 Curtos, factuais e rastreáveis. Só afirme o que foi verificado.

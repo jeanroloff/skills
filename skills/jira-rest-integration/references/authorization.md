@@ -16,9 +16,9 @@ O helper não pede confirmação: quem confere a autorização é você, antes d
 - Busca: `jira_search`, `jira_search_all`
 - Comentários: `jira_get_comments`, `jira_recent_comments`, `jira_comments_all`, `jira_comment_mark`, `jira_find_comment`
 - Transições: `jira_list_transitions`, `jira_transition_names`, `jira_transition_options`
-- Conta, metadados e board: `jira_myself`, `jira_fields`, `jira_create_fields`, `jira_edit_fields`, `jira_board_places`
+- Conta, metadados e board: `jira_myself`, `jira_fields`, `jira_create_fields`, `jira_edit_fields`, `jira_project_metadata`, `jira_project_transitions`, `jira_board_places`
 
-`jira_search`, `jira_search_all`, `jira_issues_context` e `jira_board_places` podem usar POST em `search/jql` ou `issue/bulkfetch`. Continuam sendo leituras, porque o método não altera nada.
+`jira_search`, `jira_search_all`, `jira_project_transitions`, `jira_issues_context` e `jira_board_places` podem usar POST em `search/jql` ou `issue/bulkfetch`. Continuam sendo leituras, porque o método não altera nada.
 
 ### Escritas
 
@@ -32,6 +32,16 @@ O helper não pede confirmação: quem confere a autorização é você, antes d
 ### Depende da chamada
 
 `jira_curl` é leitura com GET e com os dois POST de consulta citados acima. Com qualquer outro POST, com PUT ou com DELETE, é escrita, inclusive ao enviar anexo ou apagar algo.
+
+### Arquivo local
+
+`.jira-memories` não é o Jira, e alterá-lo segue outra regra:
+
+- O pedido de configuração inicial autoriza criar o arquivo, e nada mais.
+- Com `auto_update: true`, aceito pelo usuário nessa configuração, você registra metadados confirmados pela API sem perguntar.
+- Preferências e remoções sempre dependem dele.
+
+A tabela está em [memory.md](memory.md). Nenhum desses casos autoriza uma escrita no Jira, e um padrão da memória não amplia o que o usuário pediu.
 
 ## O que o plano mostra
 

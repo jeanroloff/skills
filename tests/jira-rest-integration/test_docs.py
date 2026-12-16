@@ -33,6 +33,20 @@ class Examples(harness.Case):
         self.assertOk(self.run_example(example.text))
         self.assertEqual(self.writes, [])
 
+    def test_initial_setup_writes_the_memory_and_never_the_jira(self):
+        setup = REFERENCES / 'setup.md'
+        for fence in fences(setup, 'bash'):
+            self.jira = Tenant(self)
+            self.assertOk(self.run_example(fence.text))
+            self.assertEqual(self.writes, [], fence)
+        # O exemplo de gravação cria o arquivo e se recusa a sobrescrevê-lo.
+        memory = self.project / '.jira-memories'
+        self.assertIn('auto_update: true', memory.read_text())
+        memory.write_text('conteúdo anterior\n')
+        saving, = [f for f in fences(setup, 'bash') if 'set -C' in f.text]
+        self.assertFailed(self.run_example(saving.text))
+        self.assertEqual(memory.read_text(), 'conteúdo anterior\n')
+
     # Requisições de escrita que cada exemplo do guia principal precisa fazer, na ordem.
     ISSUE, BOARD = '/rest/api/3/issue', '/rest/agile/1.0'
     MAIN = {

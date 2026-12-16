@@ -8,6 +8,13 @@ OPTION = {'id': '21', 'name': 'Concluir', 'to': {'id': '5', 'name': 'Feito', 'st
 LISTED, EMPTY = (200, {'issues': [ISSUE]}), (200, {'issues': []})
 MOVE = ((200, {'id': 7, 'type': 'kanban'}), LISTED, LISTED, LISTED, (204, None), LISTED, EMPTY)
 
+TYPES = (200, [{'id': '10', 'name': 'Task', 'statuses': [{'id': '1', 'name': 'A fazer'}]}])
+FOUND = (200, {'issues': [{'key': 'DEMO-1', 'fields': {'issuetype': {'id': '10'}, 'status': {'id': '1'}}}], 'isLast': True})
+PROJECT = (TYPES, (200, {'id': '1', 'key': 'DEMO', 'name': 'Demo'}),
+           (200, {'values': [{'id': 7, 'name': 'B', 'type': 'simple'}], 'isLast': True}),
+           (200, {'columnConfig': {'columns': []}}), (200, {'values': [], 'isLast': True}), EMPTY,
+           TYPES, FOUND, (200, {'transitions': [OPTION]}))
+
 # Imprime variáveis, opções, traps e diretório em formato comparável. As variáveis
 # voláteis do próprio shell e o contexto público do helper ficam de fora.
 SNAPSHOT = r'''
@@ -65,6 +72,8 @@ jira_move_to_backlog 7 DEMO-1
 jira_create_and_place nova.json --backlog
 jira_create_fields DEMO Task
 jira_edit_fields DEMO-1
+jira_project_metadata DEMO
+jira_project_transitions DEMO
 '''
 
 
@@ -93,7 +102,7 @@ class Scope(Case):
                              (200, {'issues': []}), *MOVE, *MOVE[:4],
                              EMPTY, (201, {'id': '10001', 'key': 'DEMO-1'}),
                              (200, {'issueTypes': [{'id': '10', 'name': 'Task'}], 'total': 1}),
-                             (200, {'fields': [], 'total': 0}), (200, {'fields': {}})):
+                             (200, {'fields': [], 'total': 0}), (200, {'fields': {}}), *PROJECT):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):

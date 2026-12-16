@@ -1,4 +1,4 @@
 interface:
   display_name: "Jira REST Integration"
   short_description: "Issues, comentários, transições e board do Jira Cloud."
-  default_prompt: "Use $jira-rest-integration para consultar, criar, editar, atribuir, comentar, vincular ou transicionar issues no Jira Cloud e para movê-las entre backlog e board, com as credenciais do arquivo .jira-integration do projeto."
+  default_prompt: "Use $jira-rest-integration para consultar, criar, editar, atribuir, comentar, vincular ou transicionar issues no Jira Cloud para movê-las entre backlog e board e para fazer a configuração inicial do projeto, com as credenciais do arquivo .jira-integration do projeto."
