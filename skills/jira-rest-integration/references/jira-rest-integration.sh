@@ -518,6 +518,11 @@ _jira_request() {
       return 10
       ;;
   esac
+  # Quem passa o quinto argumento pretende enviar um corpo: vazio é erro local.
+  if [ "$#" -ge 5 ] && [ -z "$_jira_body" ]; then
+    _jira_local_error "O corpo da requisição está vazio."
+    return 10
+  fi
   jira_require_init || return 10
   _jira_max_time="$(_jira_setting JIRA_MAX_TIME 60 "${JIRA_MAX_TIME:-}")" || return 10
   _jira_attempts="$(_jira_setting JIRA_MAX_ATTEMPTS 4 "${JIRA_MAX_ATTEMPTS:-}")" || return 10
@@ -598,8 +603,11 @@ _jira_request() {
     return 12
   fi
 
-  [ "$_jira_expected" = empty ] && _jira_expected='length <= 1' ||
+  if [ "$_jira_expected" = empty ]; then
+    _jira_expected='length <= 1'
+  else
     _jira_expected="length == 1 and (.[0] | $_jira_expected)"
+  fi
   if ! \jq -es "$_jira_expected" <<<"$_jira_output" >/dev/null 2>&1; then
     if [ "$_jira_class" = read ]; then
       printf '%s\n' "Jira respondeu HTTP $_jira_status com um corpo inesperado." >&2
@@ -612,6 +620,65 @@ _jira_request() {
   case "$_jira_output" in
     *[![:space:]]*) printf '%s\n' "$_jira_output" ;;
   esac
+}
+
+_jira_local_error() {
+  printf '%s\n' "$1 Nada foi enviado ao Jira." >&2
+  return 10
+}
+
+# _jira_required NOME VALOR
+_jira_required() {
+  case "$2" in
+    *[![:space:]]*) return 0 ;;
+  esac
+  _jira_local_error "Informe $1."
+}
+
+# Chave (PROJ-123) ou ID numérico. O valor entra no caminho da URL.
+_jira_issue_ref() {
+  case "$1" in
+    '' | *[![:alnum:]_-]*) _jira_local_error "Chave ou ID de issue inválido." ;;
+  esac
+}
+
+# _jira_payload_check JSON [CONDIÇÃO_JQ]
+# Garante, antes de qualquer envio, que o payload é um único objeto JSON.
+_jira_payload_check() {
+  if [ -z "$1" ] ||
+    ! \jq -es "length == 1 and (.[0] | type == \"object\" and (${2:-true}))" <<<"$1" >/dev/null 2>&1; then
+    _jira_local_error "Não foi possível montar um payload JSON válido."
+  fi
+}
+
+# _jira_payload_file ARQUIVO
+# Imprime o conteúdo de um payload de edição depois de validá-lo. Aceita - para
+# ler da entrada padrão. O conteúdo é enviado como está, sem ser reescrito.
+_jira_payload_file() {
+  local _jira_file="$1" _jira_payload _jira_problem
+  if [ "$_jira_file" != - ]; then
+    [ -e "$_jira_file" ] || { _jira_local_error "Arquivo de payload não encontrado: $_jira_file."; return 10; }
+    [ ! -d "$_jira_file" ] || { _jira_local_error "O payload é um diretório: $_jira_file."; return 10; }
+    [ -r "$_jira_file" ] || { _jira_local_error "Sem permissão de leitura no payload: $_jira_file."; return 10; }
+  fi
+  _jira_payload="$(cat -- "$_jira_file")" || { _jira_local_error "Não foi possível ler o payload."; return 10; }
+  case "$_jira_payload" in
+    *[![:space:]]*) ;;
+    *) _jira_local_error "O payload está vazio."; return 10 ;;
+  esac
+  _jira_problem="$(\jq -rs '
+    if length != 1 or (.[0] | type) != "object" then "O payload deve ser um único objeto JSON."
+    else .[0] |
+      (keys - ["fields", "update", "historyMetadata", "properties", "transition"]) as $unknown |
+      if ($unknown | length) > 0 then
+        "Chave incompatível com a edição de issue: \($unknown | join(", ")). Use fields ou update."
+      elif length == 0 then "O payload não altera nada."
+      elif ([.fields, .update] | map(type) - ["object", "null"] | length) > 0 then
+        "fields e update devem ser objetos."
+      else "" end
+    end' <<<"$_jira_payload" 2>/dev/null)" || _jira_problem="O payload não é JSON válido."
+  [ -z "$_jira_problem" ] || { _jira_local_error "$_jira_problem"; return 10; }
+  printf '%s\n' "$_jira_payload"
 }
 
 # _jira_select FILTRO JSON
@@ -635,9 +702,10 @@ jira_adf_text() {
 }
 
 jira_get_issue() {
-  local _jira_issue_key="$1"
+  local _jira_issue_key="${1:-}"
   local _jira_expand="${2:-renderedFields,names,schema}"
   local _jira_url
+  _jira_issue_ref "$_jira_issue_key" || return 10
   jira_require_init || return 10
   _jira_url="$(jira_api_url "issue/$_jira_issue_key" "expand=$_jira_expand")" || return 10
 
@@ -647,7 +715,7 @@ jira_get_issue() {
 jira_issue_summary() {
   local _jira_issue
   jira_require_init || return 10
-  _jira_issue="$(jira_get_issue "$1")" || return $?
+  _jira_issue="$(jira_get_issue "${1:-}")" || return $?
 
   _jira_select 'if (.fields | type) != "object" then error("resposta sem fields") else {
       key,
@@ -662,9 +730,13 @@ jira_issue_summary() {
 }
 
 jira_search() {
-  local _jira_jql="$1"
+  local _jira_jql="${1:-}"
   local _jira_max_results="${2:-20}"
   local _jira_url
+  _jira_required "a consulta JQL" "$_jira_jql" || return 10
+  case "$_jira_max_results" in
+    *[!0-9]*) _jira_local_error "O limite de resultados deve ser um número."; return 10 ;;
+  esac
   jira_require_init || return 10
   _jira_url="$(jira_api_url search "jql=$_jira_jql" "maxResults=$_jira_max_results")" || return 10
 
@@ -673,6 +745,7 @@ jira_search() {
 
 jira_get_comments() {
   local _jira_url
+  _jira_issue_ref "${1:-}" || return 10
   jira_require_init || return 10
   _jira_url="$(jira_api_url "issue/$1/comment")" || return 10
 
@@ -680,20 +753,23 @@ jira_get_comments() {
 }
 
 jira_add_comment() {
-  local _jira_issue_key="$1"
-  local _jira_comment_text="$2"
+  local _jira_issue_key="${1:-}"
+  local _jira_comment_text="${2:-}"
   local _jira_url _jira_payload
+  _jira_issue_ref "$_jira_issue_key" || return 10
   jira_require_init || return 10
   _jira_url="$(jira_api_url "issue/$_jira_issue_key/comment")" || return 10
   _jira_payload="$(
     \jq -n --argjson body "$(jira_adf_text "$_jira_comment_text")" '{body: $body}'
-  )"
+  )" || _jira_payload=''
+  _jira_payload_check "$_jira_payload" '.body.type == "doc"' || return 10
 
   _jira_request write 'has("id")' POST "$_jira_url" "$_jira_payload"
 }
 
 jira_list_transitions() {
   local _jira_url
+  _jira_issue_ref "${1:-}" || return 10
   jira_require_init || return 10
   _jira_url="$(jira_api_url "issue/$1/transitions")" || return 10
 
@@ -703,28 +779,39 @@ jira_list_transitions() {
 jira_transition_names() {
   local _jira_transitions
   jira_require_init || return 10
-  _jira_transitions="$(jira_list_transitions "$1")" || return $?
+  _jira_transitions="$(jira_list_transitions "${1:-}")" || return $?
 
   _jira_select '.transitions[] | {id, name}' "$_jira_transitions"
 }
 
 jira_transition_issue() {
-  local _jira_issue_key="$1"
-  local _jira_transition_id="$2"
+  local _jira_issue_key="${1:-}"
+  local _jira_transition_id="${2:-}"
   local _jira_url _jira_payload
+  _jira_issue_ref "$_jira_issue_key" || return 10
+  case "$_jira_transition_id" in
+    '' | *[!0-9]*)
+      _jira_local_error "Informe o ID numérico da transição, não o nome."
+      return 10
+      ;;
+  esac
   jira_require_init || return 10
   _jira_url="$(jira_api_url "issue/$_jira_issue_key/transitions")" || return 10
-  _jira_payload="$(\jq -n --arg id "$_jira_transition_id" '{transition: {id: $id}}')"
+  _jira_payload="$(\jq -n --arg id "$_jira_transition_id" '{transition: {id: $id}}')" || _jira_payload=''
+  _jira_payload_check "$_jira_payload" '.transition.id | type == "string"' || return 10
 
   _jira_request write empty POST "$_jira_url" "$_jira_payload"
 }
 
 jira_create_issue() {
-  local _jira_project_key="$1"
-  local _jira_summary="$2"
+  local _jira_project_key="${1:-}"
+  local _jira_summary="${2:-}"
   local _jira_issue_type="${3:-Task}"
   local _jira_description="${4:-}"
   local _jira_url _jira_payload
+  _jira_required "a chave do projeto" "$_jira_project_key" || return 10
+  _jira_required "o resumo" "$_jira_summary" || return 10
+  _jira_required "o tipo da issue" "$_jira_issue_type" || return 10
   jira_require_init || return 10
   _jira_url="$(jira_api_url issue)" || return 10
   _jira_payload="$(
@@ -741,27 +828,35 @@ jira_create_issue() {
           description: $description
         }
       }'
-  )"
+  )" || _jira_payload=''
+  _jira_payload_check "$_jira_payload" '.fields.summary | type == "string"' || return 10
 
   _jira_request write 'has("id") and (.key | type == "string")' POST "$_jira_url" "$_jira_payload"
 }
 
+# jira_edit_issue_file CHAVE ARQUIVO
+# ARQUIVO contém o corpo de "Edit issue" (fields e/ou update). Use - para stdin.
 jira_edit_issue_file() {
-  local _jira_issue_key="$1"
-  local _jira_payload_file="$2"
+  local _jira_issue_key="${1:-}"
+  local _jira_payload_file="${2:-}"
   local _jira_url _jira_payload
+  _jira_issue_ref "$_jira_issue_key" || return 10
+  _jira_required "o arquivo de payload" "$_jira_payload_file" || return 10
+  _jira_payload="$(_jira_payload_file "$_jira_payload_file")" || return 10
   jira_require_init || return 10
   _jira_url="$(jira_api_url "issue/$_jira_issue_key")" || return 10
-  _jira_payload="$(cat -- "$_jira_payload_file")"
 
   _jira_request write empty PUT "$_jira_url" "$_jira_payload"
 }
 
 jira_link_issues() {
-  local _jira_inward_issue="$1"
-  local _jira_outward_issue="$2"
+  local _jira_inward_issue="${1:-}"
+  local _jira_outward_issue="${2:-}"
   local _jira_link_type="${3:-Relates}"
   local _jira_url _jira_payload
+  _jira_issue_ref "$_jira_inward_issue" || return 10
+  _jira_issue_ref "$_jira_outward_issue" || return 10
+  _jira_required "o tipo de vínculo" "$_jira_link_type" || return 10
   jira_require_init || return 10
   _jira_url="$(jira_api_url issueLink)" || return 10
   _jira_payload="$(
@@ -774,7 +869,8 @@ jira_link_issues() {
         inwardIssue: {key: $inward},
         outwardIssue: {key: $outward}
       }'
-  )"
+  )" || _jira_payload=''
+  _jira_payload_check "$_jira_payload" '.type.name | type == "string"' || return 10
 
   _jira_request write empty POST "$_jira_url" "$_jira_payload"
 }

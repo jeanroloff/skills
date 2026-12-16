@@ -131,11 +131,13 @@ Criar issue, após confirmação:
 jira_create_issue PROJ "Resumo da issue" Task "Descrição da issue"
 ```
 
-Editar issue, após confirmação:
+Editar issue, após confirmação. O arquivo contém o corpo da edição, com `fields` e/ou `update`, e é enviado como está:
 
 ```bash
-jira_edit_issue_file PROJ-123 payload.json
+jira_edit_issue_file PROJ-123 "payload de edição.json"
 ```
+
+Toda escrita monta e valida o JSON antes de abrir a conexão. Argumento obrigatório ausente, falha do `jq` ou arquivo inexistente, ilegível, vazio, malformado ou com chaves que não são de edição devolvem `10` sem nenhuma requisição. `jira_transition_issue` exige o ID numérico da transição, não o nome.
 
 Vincular issues, após confirmação:
 
