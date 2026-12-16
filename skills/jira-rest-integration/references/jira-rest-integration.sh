@@ -498,13 +498,14 @@ _jira_error_detail() {
 # _jira_retry_wait RETRY_AFTER TENTATIVA SALDO ALEATÓRIO
 # Imprime quantos segundos esperar: pelo menos Retry-After, crescente a cada
 # tentativa (2, 4, 8... até 30), com variação aleatória de até 30% e sem passar do
-# saldo. Falha se Retry-After for ausente, inválido ou maior que o saldo.
+# saldo. Falha se Retry-After for ausente, inválido ou maior que o saldo, ou se o
+# saldo tiver acabado.
 _jira_retry_wait() {
   local _jira_wait=2 _jira_step=1
   case "$1" in
     '' | *[!0-9]* | 0?* | ???????*) return 1 ;;
   esac
-  [ "$1" -le "$3" ] || return 1
+  [ "$3" -gt 0 ] && [ "$1" -le "$3" ] || return 1
   while [ "$_jira_step" -lt "$2" ] && [ "$_jira_wait" -lt 30 ]; do
     _jira_wait=$((_jira_wait * 2))
     _jira_step=$((_jira_step + 1))
@@ -560,12 +561,10 @@ _jira_request() {
   while :; do
     _jira_code=0
     _jira_output="$(jira_curl "$@" <<<"$_jira_body")" || _jira_code=$?
-    _jira_status="${_jira_output##*"$_jira_newline"}"
+    # Última linha: status, time_pretransfer e Retry-After (que pode faltar).
+    IFS=' ' read -r _jira_status _jira_started _jira_retry_after <<<"${_jira_output##*"$_jira_newline"}" ||
+      _jira_status=''
     _jira_output="${_jira_output%"$_jira_newline"*}"
-    _jira_started="${_jira_status#* }"
-    _jira_status="${_jira_status%% *}"
-    _jira_retry_after="${_jira_started#* }"
-    _jira_started="${_jira_started%% *}"
 
     case "$_jira_class:$_jira_status" in
       read:429 | read:503 | idempotent:429 | idempotent:503) ;;

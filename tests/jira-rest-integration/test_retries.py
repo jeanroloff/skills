@@ -106,3 +106,16 @@ class Retries(Case):
         self.respond(drop=True)
         self.assertFailed(self.run_shell(call.format('idempotent')), 12)
         self.assertFailed(self.run_shell(call.format('GET')), 10)
+
+    def test_exhausted_budget_stops_even_with_zero_wait(self):
+        result = self.run_shell('_jira_retry_wait 0 1 0 5; echo $?; _jira_retry_wait 0 1 1 5; _jira_retry_wait 3 9 40 0')
+        self.assertEqual(result.out.split(), ['1', '1', '30'])
+
+    def test_response_line_without_retry_after_field(self):
+        # Saída de um transporte substituto que só informa status e tempo.
+        self.simulate_curl(0, '{"errorMessages":["limite"]}\n429 0.100000')
+        result = self.run_shell(READ)
+        self.assertFailed(result, 69)
+        self.assertNotIn('Espera pedida', result.err)
+        self.assertIn('HTTP 429: limite', result.err)
+        self.assertEqual(self.sleeps, [])
