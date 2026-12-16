@@ -100,6 +100,8 @@ class Redirects(Case):
 
 
 class Secrets(Case):
+    record_all = True
+
     FLOW = ('jira_init; jira_issue_summary DEMO-1; jira_add_comment DEMO-1 texto; '
             'jira_curl "$(jira_api_url field)"; (cd .. && jira_get_issue DEMO-1); :')
 

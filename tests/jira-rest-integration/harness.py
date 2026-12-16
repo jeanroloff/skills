@@ -6,7 +6,7 @@ Como funciona
   papel do Jira. O helper usa o curl real: a confiança no certificado vem de
   CURL_CA_BUNDLE, definido apenas no ambiente do teste.
 - O primeiro item do PATH é um diretório de registradores. Eles gravam argumentos
-  e ambiente de cada subprocesso, barram qualquer endereço fora do loopback e
+  e ambiente do curl (e das demais ferramentas com `record_all = True`), barram qualquer endereço fora do loopback e
   podem simular um código de saída do curl (DNS, tempo esgotado).
 - `sleep` é só registrado: nenhum teste espera de verdade.
 - HOME, ZDOTDIR, TMPDIR e a configuração do Git são próprios de cada caso.
@@ -96,7 +96,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         for name, value in headers.items():
             self.send_header(name, value)
-        if status != 204:
+        if status != 204 and 'Content-Length' not in headers:
             self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
         if status != 204 and self.command != 'HEAD':
@@ -148,6 +148,7 @@ case $name in
     [ ! -f "$log/violations" ] || { echo "teste: endereco externo bloqueado" >&2; exit 97; }
     ;;
 esac
+[ -x "/usr/bin/$name" ] || exec "/bin/$name" "$@"
 exec "/usr/bin/$name" "$@"
 '''
 
@@ -174,12 +175,15 @@ class Lab:
         for server in (self.main, self.other):
             threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05},
                              daemon=True).start()
-        self.bin = self.root / 'bin'
-        self.bin.mkdir()
-        for name in ('curl', 'sleep', 'git', 'jq', 'awk'):
-            tool = self.bin / name
-            tool.write_text(_RECORDER)
-            tool.chmod(0o755)
+        # `bin` é usado por todos os casos. `bin_all` registra também as ferramentas
+        # auxiliares e fica para os casos que procuram segredos, por ser mais lento.
+        self.bin, self.bin_all = self.root / 'bin', self.root / 'bin-all'
+        for folder, names in ((self.bin, ('curl', 'sleep')), (self.bin_all, ('git', 'jq', 'awk', 'tr', 'cat'))):
+            folder.mkdir()
+            for name in names:
+                tool = folder / name
+                tool.write_text(_RECORDER)
+                tool.chmod(0o755)
 
     def close(self):
         for server in (self.main, self.other):
@@ -209,6 +213,7 @@ class Case(unittest.TestCase):
     """Base dos testes. O executor cria uma variante por shell."""
 
     shell = 'bash'
+    record_all = False  # registra também git, jq, awk, tr e cat
 
     def setUp(self):
         self.id_path = f'caso-{next(_case_ids)}'
@@ -297,7 +302,7 @@ class Case(unittest.TestCase):
 
     def run_shell(self, script, cwd=None, env=None, source=True, stdin=b''):
         full_env = {
-            'PATH': f'{LAB.bin}:/usr/bin:/bin', 'HOME': str(self.home),
+            'PATH': f'{LAB.bin}:{f"{LAB.bin_all}:" if self.record_all else ""}/usr/bin:/bin', 'HOME': str(self.home),
             'ZDOTDIR': str(self.home), 'TMPDIR': str(self.tmpdir), 'LANG': 'en_US.UTF-8',
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CEILING_DIRECTORIES': str(LAB.root),
             'CURL_CA_BUNDLE': str(LAB.cert), 'JIRA_TEST_LOG': str(self.log),

@@ -290,6 +290,20 @@ Ao atualizar `.jira-memories`, preservar entradas existentes, adicionar apenas d
 
 ## Erros Comuns
 
+As funções JSON do helper (todas, exceto `jira_curl` e as de URL e configuração) só escrevem em stdout quando a operação deu certo. Em erro, imprimem o diagnóstico em stderr e devolvem um código diferente de zero, então é seguro encadear com `&&`. Decidir pelo código, sem interpretar o texto:
+
+| Código | Significado | Conduta |
+|---|---|---|
+| `10` | Falha local, nada foi enviado | Corrigir configuração, argumento ou payload |
+| `11` | Falha de transporte sem efeito no Jira | Pode tentar de novo |
+| `12` | Escrita com resultado desconhecido | Conferir no Jira antes de repetir |
+| `13` | Leitura com corpo inesperado | Não tratar como resultado vazio |
+| `30` | HTTP 3xx | Conferir `JIRA_URL` |
+| `40` a `99` | HTTP 4xx, status = código + 360 (`404` vira `44`) | Ver a lista abaixo |
+| `100` a `125` | HTTP 5xx, status = código + 400 (`503` vira `103`) | Em escrita, conferir antes de repetir |
+
+`jira_curl` é transporte bruto: um erro HTTP devolve `0`, a menos que o chamador use `--fail`. Em chamadas manuais, conferir o status com `-w`.
+
 - `401 Unauthorized`: token inválido, expirado ou email incorreto.
 - `403 Forbidden`: usuário sem permissão no projeto ou operação.
 - `404 Not Found`: issue inexistente, URL incorreta ou falta de permissão.

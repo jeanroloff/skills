@@ -11,6 +11,21 @@
 # As variáveis _JIRA_CTX_* registram de qual raiz e processo veio esse contexto.
 # Carregar este arquivo só define funções e descarta um _JIRA_CTX_* herdado do
 # ambiente, porque um shell iniciado com exec mantém o mesmo PID.
+#
+# Códigos de retorno das funções JSON (jira_get_issue, jira_add_comment etc.).
+# Em erro, stdout fica vazio e o diagnóstico vai para stderr:
+#   0        sucesso
+#   10       falha local: configuração, argumento, payload ou jq. Nada foi enviado
+#   11       falha de transporte sem efeito no Jira: nada foi enviado, ou era leitura
+#   12       resultado desconhecido: a escrita pode ter sido aplicada. Não repetir
+#            sem antes conferir no Jira
+#   13       leitura respondida com sucesso HTTP, mas corpo inesperado
+#   30       HTTP 3xx (a camada JSON não segue redirecionamentos)
+#   40 a 99  HTTP 4xx: status = código + 360 (404 vira 44, 429 vira 69)
+#   100 a 125  HTTP 5xx: status = código + 400 (503 vira 103)
+# jira_init e jira_api_url devolvem 1 em falha. jira_curl devolve 1 quando recusa a
+# chamada antes do envio e, fora isso, o código do próprio curl.
+#
 # A barra em \jq ignora aliases interativos, como jq='jq -C'.
 
 unset _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
@@ -392,6 +407,136 @@ jira_api_url() {
   _jira_build_url /rest/api/3 "$@"
 }
 
+# Código de retorno de um status HTTP de erro. Ver a tabela no início do arquivo.
+_jira_http_exit() {
+  case "$1" in
+    3[0-9][0-9]) return 30 ;;
+    4[0-5][0-9]) return $(($1 - 360)) ;;
+    4[0-9][0-9]) return 99 ;;
+    5[01][0-9] | 52[0-5]) return $(($1 - 400)) ;;
+    5[0-9][0-9]) return 125 ;;
+    *) return 13 ;;
+  esac
+}
+
+# Verdadeiro se, depois deste código, uma escrita pode ter sido aplicada. Inclui
+# 408 e 5xx: o servidor ou um intermediário pode ter falhado após processá-la.
+_jira_exit_is_uncertain() {
+  [ "$1" -eq 12 ] || [ "$1" -eq 48 ] || { [ "$1" -ge 100 ] && [ "$1" -le 125 ]; }
+}
+
+# Extrai do corpo de erro as mensagens do Jira, sem caracteres de controle, emails
+# ou credenciais, e com tamanho limitado. HTML é descartado.
+_jira_error_detail() {
+  { set +x; } 2>/dev/null
+  local _jira_detail
+  _jira_detail="$(\jq -Rrs '
+    . as $raw | (try fromjson catch null) as $json |
+    (if ($json | type) == "object" then
+       [$json | (.errorMessages | arrays | .[]),
+         (.errors | objects | to_entries[] | "\(.key): \(.value)"),
+         .errorMessage, .message] | map(strings) | join("; ")
+     elif $json != null or ($raw | test("^\\s*(<|$)")) then ""
+     else $raw
+     end) |
+    gsub("[[:cntrl:]]+"; " ") | gsub("[^\\s\"<>]+@[^\\s\"<>]+"; "[email]") |
+    gsub("(?<kind>Basic|Bearer)\\s+[^\\s\"]+"; "\(.kind) [removido]"; "i") |
+    if length > 500 then .[:500] + "..." else . end
+  ' <<<"$1" 2>/dev/null)" || return 0
+  [ -z "${JIRA_API_TOKEN:-}" ] || _jira_detail="${_jira_detail//"$JIRA_API_TOKEN"/[removido]}"
+  printf '%s' "$_jira_detail"
+}
+
+# _jira_request CLASSE ESPERADO MÉTODO URL [CORPO]
+# Camada JSON sobre jira_curl. Imprime o corpo só em caso de sucesso.
+#   CLASSE    read: sem efeito no Jira, inclusive POST de pesquisa
+#             idempotent: escrita que pode ser repetida com o mesmo resultado
+#             write: qualquer outra escrita
+#   ESPERADO  empty: sucesso sem corpo (um corpo JSON também é aceito e impresso)
+#             ou expressão jq que precisa ser verdadeira para o corpo recebido
+_jira_request() {
+  local _jira_class="$1" _jira_expected="$2" _jira_method="$3" _jira_url="$4"
+  local _jira_body="${5:-}"
+  local _jira_output _jira_status _jira_detail _jira_code=0
+  local _jira_newline='
+'
+  case "$_jira_class" in
+    read | idempotent | write) ;;
+    *)
+      printf '%s\n' "Classe de requisição inválida: $_jira_class" >&2
+      return 10
+      ;;
+  esac
+  jira_require_init || return 10
+
+  set -- --globoff -H "Accept: application/json"
+  [ "$_jira_method" = GET ] || set -- "$@" -X "$_jira_method"
+  [ -z "$_jira_body" ] ||
+    set -- "$@" -H "Content-Type: application/json" --data-binary @-
+  _jira_output="$(jira_curl "$@" -w '\n%{http_code}' "$_jira_url" <<<"$_jira_body")" || _jira_code=$?
+  _jira_status="${_jira_output##*"$_jira_newline"}"
+  _jira_output="${_jira_output%"$_jira_newline"*}"
+
+  case "$_jira_status" in
+    [345][0-9][0-9])
+      # Um status de erro já recebido vale mesmo que o corpo tenha sido cortado.
+      _jira_detail="$(_jira_error_detail "$_jira_output")"
+      printf '%s\n' "Jira respondeu HTTP $_jira_status${_jira_detail:+: $_jira_detail}" >&2
+      _jira_code=0
+      _jira_http_exit "$_jira_status" || _jira_code=$?
+      if [ "$_jira_class" != read ] && _jira_exit_is_uncertain "$_jira_code"; then
+        printf '%s\n' "A operação pode ter sido aplicada. Confira no Jira antes de repetir." >&2
+      fi
+      return "$_jira_code"
+      ;;
+    2[0-9][0-9]) ;;
+    *) [ "$_jira_code" -ne 0 ] || _jira_code=52 ;;
+  esac
+
+  if [ "$_jira_code" -ne 0 ]; then
+    case "$_jira_code" in
+      # Recusa de jira_curl, erro de uso do curl ou curl ausente.
+      1 | 2 | 3 | 4 | 126 | 127) return 10 ;;
+      # Proxy, DNS, conexão e negociação TLS: o curl ainda não tinha enviado nada.
+      5 | 6 | 7 | 35 | 51 | 53 | 54 | 58 | 59 | 60 | 66 | 77 | 83 | 90 | 91 | 97)
+        printf '%s\n' "Falha de transporte (curl $_jira_code). Nada foi enviado ao Jira." >&2
+        return 11
+        ;;
+    esac
+    if [ "$_jira_class" = read ]; then
+      printf '%s\n' "Falha de transporte (curl $_jira_code) durante a leitura." >&2
+      return 11
+    fi
+    printf '%s\n' "Resultado desconhecido (curl $_jira_code): a operação pode ter sido aplicada." \
+      "Confira no Jira antes de repetir." >&2
+    return 12
+  fi
+
+  [ "$_jira_expected" = empty ] && _jira_expected='length <= 1' ||
+    _jira_expected="length == 1 and (.[0] | $_jira_expected)"
+  if ! \jq -es "$_jira_expected" <<<"$_jira_output" >/dev/null 2>&1; then
+    if [ "$_jira_class" = read ]; then
+      printf '%s\n' "Jira respondeu HTTP $_jira_status com um corpo inesperado." >&2
+      return 13
+    fi
+    printf '%s\n' "Resultado desconhecido: HTTP $_jira_status com um corpo inesperado." \
+      "Confira no Jira antes de repetir." >&2
+    return 12
+  fi
+  case "$_jira_output" in
+    *[![:space:]]*) printf '%s\n' "$_jira_output" ;;
+  esac
+}
+
+# _jira_select FILTRO JSON
+# Aplica um filtro a uma resposta já recebida.
+_jira_select() {
+  \jq "$1" <<<"$2" || {
+    printf '%s\n' "Não foi possível interpretar a resposta do Jira." >&2
+    return 13
+  }
+}
+
 jira_adf_text() {
   \jq -n --arg text "$1" '{
     version: 1,
@@ -406,17 +551,19 @@ jira_adf_text() {
 jira_get_issue() {
   local _jira_issue_key="$1"
   local _jira_expand="${2:-renderedFields,names,schema}"
+  local _jira_url
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$_jira_issue_key" "expand=$_jira_expand")" || return 10
 
-  jira_curl \
-    -H "Accept: application/json" \
-    "$(jira_api_url "issue/$_jira_issue_key" "expand=$_jira_expand")"
+  _jira_request read '.key | type == "string"' GET "$_jira_url"
 }
 
 jira_issue_summary() {
-  local _jira_issue_key="$1"
+  local _jira_issue
+  jira_require_init || return 10
+  _jira_issue="$(jira_get_issue "$1")" || return $?
 
-  jira_get_issue "$_jira_issue_key" |
-    \jq '{
+  _jira_select 'if (.fields | type) != "object" then error("resposta sem fields") else {
       key,
       summary: .fields.summary,
       status: .fields.status.name,
@@ -425,63 +572,65 @@ jira_issue_summary() {
       assignee: .fields.assignee.displayName,
       labels: .fields.labels,
       description: .fields.description
-    }'
+    } end' "$_jira_issue"
 }
 
 jira_search() {
   local _jira_jql="$1"
   local _jira_max_results="${2:-20}"
+  local _jira_url
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url search "jql=$_jira_jql" "maxResults=$_jira_max_results")" || return 10
 
-  jira_curl \
-    -H "Accept: application/json" \
-    "$(jira_api_url search "jql=$_jira_jql" "maxResults=$_jira_max_results")"
+  _jira_request read '.issues | type == "array"' GET "$_jira_url"
 }
 
 jira_get_comments() {
-  local _jira_issue_key="$1"
+  local _jira_url
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$1/comment")" || return 10
 
-  jira_curl \
-    -H "Accept: application/json" \
-    "$(jira_api_url "issue/$_jira_issue_key/comment")"
+  _jira_request read '.comments | type == "array"' GET "$_jira_url"
 }
 
 jira_add_comment() {
   local _jira_issue_key="$1"
   local _jira_comment_text="$2"
+  local _jira_url _jira_payload
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$_jira_issue_key/comment")" || return 10
+  _jira_payload="$(
+    \jq -n --argjson body "$(jira_adf_text "$_jira_comment_text")" '{body: $body}'
+  )"
 
-  \jq -n --argjson body "$(jira_adf_text "$_jira_comment_text")" '{body: $body}' |
-    jira_curl -X POST \
-      -H "Accept: application/json" \
-      -H "Content-Type: application/json" \
-      --data @- \
-      "$(jira_api_url "issue/$_jira_issue_key/comment")"
+  _jira_request write 'has("id")' POST "$_jira_url" "$_jira_payload"
 }
 
 jira_list_transitions() {
-  local _jira_issue_key="$1"
+  local _jira_url
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$1/transitions")" || return 10
 
-  jira_curl \
-    -H "Accept: application/json" \
-    "$(jira_api_url "issue/$_jira_issue_key/transitions")"
+  _jira_request read '.transitions | type == "array"' GET "$_jira_url"
 }
 
 jira_transition_names() {
-  local _jira_issue_key="$1"
+  local _jira_transitions
+  jira_require_init || return 10
+  _jira_transitions="$(jira_list_transitions "$1")" || return $?
 
-  jira_list_transitions "$_jira_issue_key" |
-    \jq '.transitions[] | {id, name}'
+  _jira_select '.transitions[] | {id, name}' "$_jira_transitions"
 }
 
 jira_transition_issue() {
   local _jira_issue_key="$1"
   local _jira_transition_id="$2"
+  local _jira_url _jira_payload
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$_jira_issue_key/transitions")" || return 10
+  _jira_payload="$(\jq -n --arg id "$_jira_transition_id" '{transition: {id: $id}}')"
 
-  \jq -n --arg id "$_jira_transition_id" '{transition: {id: $id}}' |
-    jira_curl -X POST \
-      -H "Accept: application/json" \
-      -H "Content-Type: application/json" \
-      --data @- \
-      "$(jira_api_url "issue/$_jira_issue_key/transitions")"
+  _jira_request write empty POST "$_jira_url" "$_jira_payload"
 }
 
 jira_create_issue() {
@@ -489,61 +638,65 @@ jira_create_issue() {
   local _jira_summary="$2"
   local _jira_issue_type="${3:-Task}"
   local _jira_description="${4:-}"
+  local _jira_url _jira_payload
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url issue)" || return 10
+  _jira_payload="$(
+    \jq -n \
+      --arg project "$_jira_project_key" \
+      --arg summary "$_jira_summary" \
+      --arg issue_type "$_jira_issue_type" \
+      --argjson description "$(jira_adf_text "$_jira_description")" \
+      '{
+        fields: {
+          project: {key: $project},
+          summary: $summary,
+          issuetype: {name: $issue_type},
+          description: $description
+        }
+      }'
+  )"
 
-  \jq -n \
-    --arg project "$_jira_project_key" \
-    --arg summary "$_jira_summary" \
-    --arg issue_type "$_jira_issue_type" \
-    --argjson description "$(jira_adf_text "$_jira_description")" \
-    '{
-      fields: {
-        project: {key: $project},
-        summary: $summary,
-        issuetype: {name: $issue_type},
-        description: $description
-      }
-    }' |
-    jira_curl -X POST \
-      -H "Accept: application/json" \
-      -H "Content-Type: application/json" \
-      --data @- \
-      "$(jira_api_url issue)"
+  _jira_request write 'has("id") and (.key | type == "string")' POST "$_jira_url" "$_jira_payload"
 }
 
 jira_edit_issue_file() {
   local _jira_issue_key="$1"
   local _jira_payload_file="$2"
+  local _jira_url _jira_payload
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$_jira_issue_key")" || return 10
+  _jira_payload="$(cat -- "$_jira_payload_file")"
 
-  jira_curl -X PUT \
-    -H "Accept: application/json" \
-    -H "Content-Type: application/json" \
-    --data @"$_jira_payload_file" \
-    "$(jira_api_url "issue/$_jira_issue_key")"
+  _jira_request write empty PUT "$_jira_url" "$_jira_payload"
 }
 
 jira_link_issues() {
   local _jira_inward_issue="$1"
   local _jira_outward_issue="$2"
   local _jira_link_type="${3:-Relates}"
+  local _jira_url _jira_payload
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url issueLink)" || return 10
+  _jira_payload="$(
+    \jq -n \
+      --arg type "$_jira_link_type" \
+      --arg inward "$_jira_inward_issue" \
+      --arg outward "$_jira_outward_issue" \
+      '{
+        type: {name: $type},
+        inwardIssue: {key: $inward},
+        outwardIssue: {key: $outward}
+      }'
+  )"
 
-  \jq -n \
-    --arg type "$_jira_link_type" \
-    --arg inward "$_jira_inward_issue" \
-    --arg outward "$_jira_outward_issue" \
-    '{
-      type: {name: $type},
-      inwardIssue: {key: $inward},
-      outwardIssue: {key: $outward}
-    }' |
-    jira_curl -X POST \
-      -H "Accept: application/json" \
-      -H "Content-Type: application/json" \
-      --data @- \
-      "$(jira_api_url issueLink)"
+  _jira_request write empty POST "$_jira_url" "$_jira_payload"
 }
 
 jira_fields() {
-  jira_curl \
-    -H "Accept: application/json" \
-    "$(jira_api_url field)"
+  local _jira_url
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url field)" || return 10
+
+  _jira_request read 'type == "array"' GET "$_jira_url"
 }
