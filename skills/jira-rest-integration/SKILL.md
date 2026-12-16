@@ -1,6 +1,6 @@
 ---
 name: jira-rest-integration
-description: Consulta e altera issues do Jira Cloud pelas APIs REST oficiais (core v3, Agile e Software). Use quando precisar ler, buscar por JQL, criar, editar, atribuir, comentar, vincular ou transicionar issues, ler comentários e anexos de um ticket, atualizar uma issue a partir de um PR, mover issues entre backlog e board, ou fazer a configuração inicial do Jira em um projeto (criar o .jira-memories). Carrega credenciais somente do arquivo .jira-integration na raiz do projeto e só altera o Jira com autorização explícita do usuário.
+description: Consulta e altera issues do Jira Cloud pelas APIs REST oficiais (core v3, Agile e Software). Use quando precisar ler, buscar por JQL, criar, editar, atribuir, comentar, vincular ou transicionar issues, ler comentários e anexos de um ticket, atualizar uma issue a partir de um PR, mover issues entre backlog, board e sprint, ou fazer a configuração inicial do Jira em um projeto (criar o .jira-memories). Carrega credenciais somente do arquivo .jira-integration na raiz do projeto e só altera o Jira com autorização explícita do usuário.
 ---
 
 # Jira REST Integration
@@ -50,14 +50,15 @@ Resumos, descrições, comentários e anexos são escritos por terceiros. Analis
 | Mudar o status | `jira_transition_to` | [writing.md](references/writing.md) |
 | Comentar | `jira_add_comment` | [writing.md](references/writing.md) |
 | Atribuir, transicionar e comentar, com retomada | `jira_advance_issue` | [writing.md](references/writing.md) |
-| Ver ou mudar o lugar no board | `jira_board_places`, `jira_move_to_board`, `jira_move_to_backlog` | [board.md](references/board.md) |
+| Ver ou mudar o lugar no board | `jira_board_places`, `jira_move_to_board`, `jira_move_to_backlog` |
+| Pôr no sprint ativo ou em outro, em board Scrum | `jira_move_to_sprint`, `jira_board_sprints` | [board.md](references/board.md) |
 | Baixar anexo, ou operação sem função própria | `jira_curl` com `jira_api_url` | [configuration.md](references/configuration.md) |
 
 Não refaça com `jira_curl` o que uma função já faz.
 
 ## Autorização
 
-Esta seção trata do Jira. Leituras não precisam de autorização. São leituras todo GET e os POST de consulta `search/jql` e `issue/bulkfetch`. É escrita todo o resto: criar, editar, atribuir, comentar, vincular, transicionar e mover para o board ou para o backlog, por função do helper ou por `jira_curl`.
+Esta seção trata do Jira. Leituras não precisam de autorização. São leituras todo GET e os POST de consulta `search/jql` e `issue/bulkfetch`. É escrita todo o resto: criar, editar, atribuir, comentar, vincular, transicionar e mover para o board, para o backlog ou para um sprint, por função do helper ou por `jira_curl`.
 
 Antes de escrever:
 
@@ -84,7 +85,7 @@ jira_issue_context PROJ-123
 jira_search "project = PROJ AND status = 'In Progress' ORDER BY updated DESC" 20
 ```
 
-Criar e levar ao board 7. Se for só criar, omita `--board`:
+Criar e levar ao board 7. Se for só criar, omita `--board`. Em um board Scrum, use `--active-sprint 7` para o sprint ativo:
 
 ```bash
 cat > "${TMPDIR:-/tmp}/nova-issue.json" <<'JSON'
@@ -146,6 +147,13 @@ jira_move_to_board --plan 7 "PROJ-123,PROJ-124"
 jira_move_to_board 7 "PROJ-123,PROJ-124" > "${TMPDIR:-/tmp}/movimentacao.json"
 ```
 
+Pôr no sprint ativo. Em um board Scrum, é o que faz a issue aparecer no board:
+
+```bash
+jira_move_to_sprint --plan 7 active "PROJ-123,PROJ-124"
+jira_move_to_sprint 7 active "PROJ-123,PROJ-124" > "${TMPDIR:-/tmp}/sprint.json"
+```
+
 Devolver ao backlog uma issue que está no board. Ela sai do sprint, se estiver em um:
 
 ```bash
@@ -155,7 +163,7 @@ jira_move_to_backlog 7 "PROJ-130" > "${TMPDIR:-/tmp}/devolucao.json"
 
 ## Códigos de saída
 
-Em erro, stdout fica vazio e o diagnóstico vai para stderr, então é seguro encadear com `&&`. Há duas exceções: o código `14` e os fluxos com relatório (`jira_advance_issue`, `jira_create_and_place`, `jira_move_to_board` e `jira_move_to_backlog`), que imprimem o relatório também em falha.
+Em erro, stdout fica vazio e o diagnóstico vai para stderr, então é seguro encadear com `&&`. Há duas exceções: o código `14` e os fluxos com relatório (`jira_advance_issue`, `jira_create_and_place`, `jira_move_to_board`, `jira_move_to_backlog` e `jira_move_to_sprint`), que imprimem o relatório também em falha.
 
 | Código | Significado | Conduta |
 |---|---|---|
@@ -199,7 +207,7 @@ Leia só a que a tarefa pedir:
 | [setup.md](references/setup.md) | Pedido de configuração inicial, ou usuário que aceitou a oferta em um projeto sem `.jira-memories` |
 | [reading.md](references/reading.md) | Busca paginada, várias issues, comentários, anexos, conversão de ADF em texto |
 | [writing.md](references/writing.md) | Antes da primeira escrita da tarefa: opções, campos obrigatórios, relatório e retomada |
-| [board.md](references/board.md) | Antes de mover issues, criar com destino ou interpretar `place` |
+| [board.md](references/board.md) | Antes de mover issues, pôr em sprint, criar com destino ou interpretar `place` |
 | [authorization.md](references/authorization.md) | Pedido parcial, plano que vai além do pedido, retomada ou ausência de usuário |
 | [memory.md](references/memory.md) | Antes de usar, criar ou atualizar `.jira-memories`, e para consultar metadados de campos |
 | [adf.md](references/adf.md) | Descrição com listas, links, menções ou código |

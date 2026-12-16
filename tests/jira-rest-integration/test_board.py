@@ -9,14 +9,16 @@ from test_transport import ISSUE
 
 
 class Software:
-    """Jira Software fictício. Cada issue está em board, backlog, future (sprint futuro) ou
-    none. `lag` leituras de listagem ainda mostram o lugar anterior, como faria o índice
+    """Jira Software fictício. Cada issue está em board, backlog, future (sprint futuro), none
+    ou sN, o sprint de ID N. Em um board Scrum, board é o sprint ativo 4, e future é o sprint 5.
+    Uma issue `hidden` tem status sem coluna: está no sprint, mas não no board. `lag` leituras de listagem ainda mostram o lugar anterior, como faria o índice
     atrasado, e `stale` faz o mesmo só enquanto a leitura não é reconciliada."""
 
     def __init__(self, case, kind='kanban', keys=()):
         self.case, self.kind, self.issues = case, kind, {}
         self.visible, self.reconcile, self.backlog, self.lag, self.stale = True, True, True, 0, False
         self.page, self.fail, self.ignore_moves, self.board_status = 50, [], False, 200
+        self.sprints = [{'id': 4, 'name': 'Sprint 4', 'state': 'active'}, {'id': 5, 'name': 'Sprint 5', 'state': 'future'}]
         for number, key in enumerate(keys, 1):
             self.add(key, 'backlog', number)
         case.receive = self.receive
@@ -42,17 +44,25 @@ class Software:
         place = item['shown'] if self.lag > 0 or (self.stale and item['id'] not in ids) else item['place']
         if place == 'none':
             return None
-        sprint = {'future': {'id': 5, 'name': 'Sprint 5', 'state': 'future'},
-                  'board': {'id': 4, 'name': 'Sprint 4', 'state': 'active'} if self.kind == 'scrum' else None}.get(place)
-        if kind == 'backlog' and place != 'backlog':
+        number = {'future': 5, 'board': 4 if self.kind == 'scrum' else None}.get(place, int(place[1:]) if place[1:].isdigit() else None)
+        sprint = next(({**s} for s in self.sprints if s['id'] == number), None)
+        if (kind == 'backlog' and place != 'backlog') or (kind.isdigit() and number != int(kind)):
+            return None
+        if kind == 'issue' and item.get('hidden'):
             return None
         return {'id': item['id'], 'key': item['key'], 'fields': {'status': item['status'], 'sprint': sprint}}
 
     def answer(self, request):
         path = request.path
         query = urllib.parse.parse_qs(request.raw_query)
-        if path.startswith('/rest/software/1.0/board/7/'):
-            kind = path.rsplit('/', 1)[1]
+        if path == '/rest/agile/1.0/board/7/sprint':
+            if self.kind == 'kanban':
+                return 400, {'errorMessages': ['The board does not support sprints']}, False
+            states = query['state'][0].split(',')
+            return 200, {'values': [{**s, 'self': 'x', 'goal': 'meta reservada'} for s in self.sprints if s['state'] in states],
+                         'isLast': True}, False
+        if path.startswith(('/rest/software/1.0/board/7/', '/rest/software/1.0/sprint/')):
+            kind = path.rsplit('/', 1)[1] if '/board/' in path else path.split('/')[5]
             if ('reconcileIssues' in query and not self.reconcile) or (kind == 'backlog' and not self.backlog):
                 return 400, {'errorMessages': ['parâmetro recusado']}, False
             assert len(query.get('reconcileIssues', [])) <= 50
@@ -78,6 +88,11 @@ class Software:
     def move(self, request):
         status, applied, body, drop = self.fail.pop(0) if self.fail else (204, None, None, False)
         target = 'board' if '/board/' in request.path else 'backlog'
+        if '/sprint/' in request.path:
+            number = int(request.path.split('/')[5])
+            if all(s['id'] != number or s['state'] == 'closed' for s in self.sprints):
+                return 404, {'errorMessages': ['Sprint does not exist']}, False
+            target = {4: 'board', 5: 'future'}.get(number, f's{number}')
         for key in request.json['issues']:
             item = self.issues.get(key)
             if item and not self.ignore_moves and (applied is None or key in applied):

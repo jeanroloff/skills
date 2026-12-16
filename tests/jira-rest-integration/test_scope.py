@@ -14,6 +14,9 @@ PROJECT = (TYPES, (200, {'id': '1', 'key': 'DEMO', 'name': 'Demo'}),
            (200, {'values': [{'id': 7, 'name': 'B', 'type': 'simple'}], 'isLast': True}),
            (200, {'columnConfig': {'columns': []}}), (200, {'values': [], 'isLast': True}), EMPTY,
            TYPES, FOUND, (200, {'transitions': [OPTION]}))
+SCRUM = (200, {'id': 7, 'type': 'scrum'}), (200, {'values': [{'id': 4, 'name': 'S', 'state': 'active'}], 'isLast': True})
+IN_SPRINT = (200, {'issues': [{**ISSUE, 'fields': {**ISSUE['fields'], 'sprint': {'id': 4, 'name': 'S', 'state': 'active'}}}]})
+ENTER = (LISTED, LISTED, LISTED, EMPTY, (204, None), IN_SPRINT, EMPTY, IN_SPRINT)
 
 # Imprime variáveis, opções, traps e diretório em formato comparável. As variáveis
 # voláteis do próprio shell e o contexto público do helper ficam de fora.
@@ -74,6 +77,9 @@ jira_create_fields DEMO Task
 jira_edit_fields DEMO-1
 jira_project_metadata DEMO
 jira_project_transitions DEMO
+jira_board_sprints 7
+jira_move_to_sprint 7 active DEMO-1
+jira_create_and_place nova.json --active-sprint 7
 '''
 
 
@@ -102,7 +108,8 @@ class Scope(Case):
                              (200, {'issues': []}), *MOVE, *MOVE[:4],
                              EMPTY, (201, {'id': '10001', 'key': 'DEMO-1'}),
                              (200, {'issueTypes': [{'id': '10', 'name': 'Task'}], 'total': 1}),
-                             (200, {'fields': [], 'total': 0}), (200, {'fields': {}}), *PROJECT):
+                             (200, {'fields': [], 'total': 0}), (200, {'fields': {}}), *PROJECT,
+                             *SCRUM, *SCRUM, *ENTER, *SCRUM, EMPTY, (201, {'id': '10001', 'key': 'DEMO-1'}), *ENTER):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):

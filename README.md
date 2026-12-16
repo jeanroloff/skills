@@ -27,10 +27,10 @@ npx skill add skills/jira-rest-integration
 | API | Usada para |
 |---|---|
 | Core, `/rest/api/3` | Ler, buscar, criar, editar, atribuir, comentar, vincular e transicionar issues, baixar anexos e consultar campos |
-| Agile, `/rest/agile/1.0` | Ler os dados de um board e mover issues entre backlog e board |
-| Software, `/rest/software/1.0` | Ler as issues de um board e do backlog |
+| Agile, `/rest/agile/1.0` | Ler boards e sprints e mover issues entre backlog, board e sprint |
+| Software, `/rest/software/1.0` | Ler as issues de um board, do backlog e de um sprint |
 
-Só atende Jira Cloud. Não cria nem inicia sprints, não altera rank, não remove issues, vínculos ou responsáveis e não envia anexos. Operações sem função própria podem ser feitas com `jira_curl`.
+Só atende Jira Cloud. Põe issues em um sprint ativo ou futuro, mas não cria, inicia nem encerra sprints, não altera rank, não remove issues, vínculos ou responsáveis e não envia anexos. Operações sem função própria podem ser feitas com `jira_curl`.
 
 ### Requisitos
 

@@ -109,7 +109,7 @@ workflow_notes:
 | `project.default_assignee` | Só aceita `me`, a conta da credencial. Nunca um nome, email ou `accountId` |
 | `board.id`, `board.type` | Número e tipo (`kanban`, `scrum` ou `simple`) do board padrão |
 | `board.sprints` | Se o time usa sprints no board. Necessária em board `simple`, cujo tipo não diz isso |
-| `board.default_destination` | `board` ou `backlog`: onde deixar uma issue nova. `backlog` só cria, sem mover. Sem ela, vale `board` |
+| `board.default_destination` | Onde deixar uma issue nova: `board`, `active_sprint` (o sprint ativo do board) ou `backlog` (só cria, sem mover). Sem ela, vale `board` |
 | `board.columns` | Colunas e os status de cada uma. Uma issue em status sem coluna não aparece no board |
 | `other_boards` | Os demais boards do projeto, com `id`, `name` e `type` |
 | `issue_types`, `task_statuses`, `custom_fields` | Nome e ID. Também pode haver só o nome, como em `task: Task`. `issue_types` pode trazer `statuses`, os status daquele tipo, e `task_statuses`, a `category`: `new`, `indeterminate` ou `done` |
@@ -165,7 +165,7 @@ board="$(jq -cn --argjson id 7 --arg site 'https://empresa.atlassian.net' --arg 
 jira_move_to_board --plan "$board" "PROJ-123"
 ```
 
-O mesmo objeto serve para `jira_move_to_backlog`, `jira_board_places` e `--board` em `jira_create_and_place`. Sem `site` confirmado, passe só o número e confira no plano o nome e o projeto do board.
+O mesmo objeto serve para `jira_move_to_backlog`, `jira_move_to_sprint`, `jira_board_sprints`, `jira_board_places` e para `--board` e `--active-sprint` em `jira_create_and_place`. Sem `site` confirmado, passe só o número e confira no plano o nome e o projeto do board.
 
 ### Criação: `--defaults`
 
@@ -183,7 +183,11 @@ padroes="$(jq -cn --arg site 'https://empresa.atlassian.net' --arg project 'PROJ
 jira_create_and_place --plan nova-issue.json --defaults "$padroes"
 ```
 
-Omita `assignee` e `board` quando não existirem na memória. Chave desconhecida é erro, para que um nome trocado não faça um padrão sumir em silêncio. O que estiver no arquivo da issue, mesmo vazio, e `--board` ou `--backlog` prevalecem sobre os padrões.
+Omita `assignee` e `board` quando não existirem na memória. Chave desconhecida é erro, para que um nome trocado não faça um padrão sumir em silêncio. O que estiver no arquivo da issue, mesmo vazio, e `--board`, `--active-sprint` ou `--backlog` prevalecem sobre os padrões.
+
+### Sprint
+
+Guarde só o tipo do board, `board.sprints` e o destino padrão. O ID, o nome e as datas de um sprint mudam a cada ciclo, e o helper os consulta na hora. Um sprint escrito na memória não deve ser usado.
 
 ## Memória ou consulta
 
@@ -220,6 +224,7 @@ A memória é confiável até um sinal em contrário: `400` ou `404` em uma oper
 | Outro site | `--known` é ignorado, com aviso. `--defaults` e o objeto do board são recusados com `10` |
 | Outro projeto | `--known` é ignorado. `--defaults` é recusado com `10`. No board, a issue fica `failed`, com `reason: "project"` |
 | Outro tipo de issue ou status de origem | `--known` é ignorado |
+| `default_destination: active_sprint` sem um único sprint ativo | `16`, sem criar nada. Mostre as opções ao usuário |
 | Tipo de board diferente | `16`, sem mover nada |
 | Nomes antigos | Você converte antes de montar o JSON. Passados direto em `--defaults`, são recusados com `10` |
 

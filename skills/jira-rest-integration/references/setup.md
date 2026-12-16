@@ -57,7 +57,7 @@ Faça todas as perguntas em uma só mensagem, curtas e com a sugestão que a lei
 
 | Board | O que muda | Destino sugerido |
 |---|---|---|
-| Scrum | A issue só aparece no board dentro de um sprint ativo | `backlog` |
+| Scrum | A issue só aparece no board dentro de um sprint ativo | `active_sprint` se o time põe trabalho novo no sprint em andamento, ou `backlog` se ele é planejado antes. Pergunte, sem presumir |
 | Kanban com backlog | A issue nova nasce no backlog e só aparece no board depois de movida | `board` |
 | Kanban sem backlog | A issue nova já aparece no board, se o status tiver coluna | `backlog`, que significa só criar, sem mover |
 | Sem board | Não há o que mover | Nenhum |
@@ -72,9 +72,11 @@ Li o projeto PROJ: 2 tipos de issue, 4 status e o board 7 (Board, Kanban com bac
 4. O .jira-memories entra no Git, para o time usar, ou vai para o .gitignore?
 ```
 
+Em um board Scrum, troque a segunda pergunta por: "Issues novas devem entrar no sprint ativo ou esperar no backlog até o planejamento?"
+
 O tipo do board vem da API. Se a resposta divergir dele, como "usamos Scrum" em um board `kanban`, mostre a diferença e pergunte se há outro board. Não grave um tipo que a API não informou.
 
-**Board `simple`.** É o de projeto gerenciado pela equipe, e o tipo não diz se há sprints. Combine a resposta do usuário com `board.sprints.enabled`: `true` se há sprint ativo ou futuro, `false` se o board recusou a leitura de sprints e `null` se a lista veio vazia. Com `null`, vale a resposta do usuário. Se os dois divergirem, mostre e pergunte. `board.backlog` segue a mesma regra.
+**Board `simple`.** É o de projeto gerenciado pela equipe, e o tipo não diz se há sprints. Combine a resposta do usuário com `board.sprints.enabled`: `true` se há sprint ativo ou futuro, `false` se o board recusou a leitura de sprints e `null` se a lista veio vazia. Com `null`, vale a resposta do usuário. Com sprints, valem as opções de destino do Scrum. Se os dois divergirem, mostre e pergunte. `board.backlog` segue a mesma regra.
 
 ## 4. Montar e gravar
 

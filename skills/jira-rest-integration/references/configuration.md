@@ -44,8 +44,8 @@ jira_curl "$(jira_software_url "board/7/issue" "jql=key = PROJ-123" "fields=stat
 | Função | Base | Para |
 |---|---|---|
 | `jira_api_url` | `/rest/api/3` | Issues, busca, comentários, campos |
-| `jira_agile_url` | `/rest/agile/1.0` | Dados do board e movimentação entre backlog e board |
-| `jira_software_url` | `/rest/software/1.0` | Só leitura das issues de um board (`board/ID/issue`) e do backlog (`board/ID/backlog`) |
+| `jira_agile_url` | `/rest/agile/1.0` | Dados dos boards, sprints e movimentação entre backlog, board e sprint |
+| `jira_software_url` | `/rest/software/1.0` | Só leitura das issues de um board (`board/ID/issue`), do backlog (`board/ID/backlog`) e de um sprint (`sprint/ID/issue`) |
 
 As funções de URL aceitam caminho com ou sem barra inicial, codificam cada `nome=valor` e, sem argumentos, devolvem a base sem barra final. Uma URL escrita à mão com `?` e sem aspas é expandida como curinga pelo Zsh.
 

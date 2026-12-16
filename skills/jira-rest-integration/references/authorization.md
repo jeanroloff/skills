@@ -16,7 +16,7 @@ O helper não pede confirmação: quem confere a autorização é você, antes d
 - Busca: `jira_search`, `jira_search_all`
 - Comentários: `jira_get_comments`, `jira_recent_comments`, `jira_comments_all`, `jira_comment_mark`, `jira_find_comment`
 - Transições: `jira_list_transitions`, `jira_transition_names`, `jira_transition_options`
-- Conta, metadados e board: `jira_myself`, `jira_fields`, `jira_create_fields`, `jira_edit_fields`, `jira_project_metadata`, `jira_project_transitions`, `jira_board_places`
+- Conta, metadados e board: `jira_myself`, `jira_fields`, `jira_create_fields`, `jira_edit_fields`, `jira_project_metadata`, `jira_project_transitions`, `jira_board_places`, `jira_board_sprints`
 
 `jira_search`, `jira_search_all`, `jira_project_transitions`, `jira_issues_context` e `jira_board_places` podem usar POST em `search/jql` ou `issue/bulkfetch`. Continuam sendo leituras, porque o método não altera nada.
 
@@ -26,7 +26,7 @@ O helper não pede confirmação: quem confere a autorização é você, antes d
 - Alterar: `jira_edit_issue_file`, `jira_assign`, `jira_link_issues`
 - Comentar: `jira_add_comment`
 - Transicionar: `jira_transition_issue`, `jira_transition_to`
-- Mover: `jira_move_to_board`, `jira_move_to_backlog`
+- Mover: `jira_move_to_board`, `jira_move_to_backlog`, `jira_move_to_sprint`
 - Várias etapas: `jira_advance_issue`
 
 ### Depende da chamada
@@ -55,7 +55,7 @@ Efeitos: quem acompanha a issue pode ser notificado
 Fora do plano: PR, labels e board
 ```
 
-`--plan` existe em `jira_advance_issue`, `jira_create_issue_file`, `jira_create_and_place`, `jira_move_to_board` e `jira_move_to_backlog`. Nas demais, monte o plano com `jira_issue_state` e o conteúdo a enviar.
+`--plan` existe em `jira_advance_issue`, `jira_create_issue_file`, `jira_create_and_place`, `jira_move_to_board`, `jira_move_to_backlog` e `jira_move_to_sprint`. Nas demais, monte o plano com `jira_issue_state` e o conteúdo a enviar.
 
 ## Exemplos
 
@@ -89,6 +89,8 @@ Pedido: "Crie uma Task no PROJ para corrigir o login." A memória traz labels, r
 
 Labels e responsável são dados da própria criação: mostre-os no plano e siga. Mover para o board é outra escrita, que o usuário não pediu. Crie a issue com `--backlog`, que dispensa a movimentação, e pergunte se deve levá-la ao board 7. Se o pedido for "crie com os padrões do projeto", a movimentação já está incluída.
 
+O mesmo vale para `default_destination: active_sprint`: pôr a issue no sprint muda o escopo de um trabalho em andamento, então só faça se o pedido incluir o sprint ou os padrões do projeto.
+
 ### Mudança de escopo
 
 Peça nova autorização quando o que vai acontecer deixar de ser o que foi autorizado:
@@ -96,7 +98,8 @@ Peça nova autorização quando o que vai acontecer deixar de ser o que foi auto
 - **Alvo.** Foi autorizada a PROJ-123, e a PROJ-124 também precisaria mudar.
 - **Ação.** A transição pedida não existe, e o caminho seria passar por outro status.
 - **Valor.** O destino é ambíguo, e a função devolveu `16` com as opções.
-- **Efeito.** O plano de `jira_move_to_backlog` mostra `sprintRemoval`. Só acrescente `--allow-sprint-removal` depois de o usuário aceitar a saída do sprint.
+- **Efeito.** O plano de `jira_move_to_backlog` ou de `jira_move_to_sprint` mostra `sprintRemoval`. Só acrescente `--allow-sprint-removal` depois de o usuário aceitar a saída do sprint.
+- **Sprint.** O sprint ativo no plano não é mais o mesmo, ou há dois ativos e o usuário não escolheu.
 - **Estado.** A issue mudou desde o plano, por exemplo, já foi concluída por outra pessoa.
 
 A autorização não passa para outras issues, para a próxima tarefa nem para outro site.

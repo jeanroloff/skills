@@ -43,6 +43,7 @@ fi
 | `jira_curl` em `myself` e `assignee` | `jira_myself`, `jira_assign` |
 | `jira_transition_names`, escolha do ID e `jira_transition_issue` | `jira_transition_to` |
 | `jira_curl` em `/rest/agile/1.0/board/ID/issue` para mover | `jira_move_to_board` |
+| `jira_curl` em `/rest/agile/1.0/sprint/ID/issue` para mover | `jira_move_to_sprint` |
 | Leitura de issues do board ou do backlog pela API Agile | `jira_board_places`, ou `jira_curl` com `jira_software_url` |
 | `jira_fields` antes de editar | `jira_create_fields`, `jira_edit_fields` |
 

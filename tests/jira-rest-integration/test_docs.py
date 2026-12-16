@@ -17,6 +17,10 @@ class Examples(harness.Case):
         self.jira = Tenant(self)
         (self.project / 'nova-issue.json').write_text(json.dumps(NEW_ISSUE))
 
+    def tenant(self, fence):
+        """Só um board Scrum aceita os exemplos de sprint."""
+        return Tenant(self, 'scrum' if 'sprint 7' in fence.text or 'sprints 7' in fence.text or 'sprint --plan' in fence.text else 'kanban')
+
     def run_example(self, text):
         text = text.replace('<skill-dir>/references/jira-rest-integration.sh', str(harness.HELPER))
         return self.run_shell('set -euo pipefail\njira_init\n' + text.replace(SITE, self.url))
@@ -25,7 +29,7 @@ class Examples(harness.Case):
         for path in GUIDES:
             for fence in fences(path, 'bash'):
                 with self.subTest(str(fence)):
-                    self.jira = Tenant(self)
+                    self.jira = self.tenant(fence)
                     self.assertOk(self.run_example(fence.text))
 
     def test_readme_example_runs(self):
@@ -59,6 +63,7 @@ class Examples(harness.Case):
         'jira_advance_issue ': [('PUT', f'{ISSUE}/PROJ-123/assignee'), ('POST', f'{ISSUE}/PROJ-123/transitions'),
                                 ('POST', f'{ISSUE}/PROJ-123/comment')],
         'jira_move_to_board ': [('POST', f'{BOARD}/board/7/issue')],
+        'jira_move_to_sprint ': [('POST', f'{BOARD}/sprint/4/issue')],
         'jira_move_to_backlog ': [('POST', f'{BOARD}/backlog/7/issue')],
     }
 
@@ -66,7 +71,7 @@ class Examples(harness.Case):
         for call, expected in self.MAIN.items():
             with self.subTest(call):
                 example, = [f for f in fences(GUIDE, 'bash') if call in f.text]
-                self.jira = Tenant(self)
+                self.jira = self.tenant(example)
                 self.requests.clear()
                 self.assertOk(self.run_example(example.text))
                 self.assertEqual([(r.method, r.path) for r in self.writes], expected)
@@ -192,11 +197,12 @@ class Plans(harness.Case):
         listed = set(re.findall(r'`(jira_\w+)`', re.search(r'`--plan` existe em .*', text).group().split('. Nas')[0]))
         self.assertEqual(listed, {n for n, body in functions().items() if not n.startswith('_') and '--plan) ' in body}
                          | {n for n, body in functions().items() if '_jira_move_flow ' in body and not n.startswith('_')})
-        Tenant(self)
         (self.project / 'nova-issue.json').write_text(json.dumps(NEW_ISSUE))
         for call in ('jira_advance_issue PROJ-123 --plan --assign me --to "Code Review" --comment texto',
                      'jira_create_issue_file --plan nova-issue.json', 'jira_create_and_place --plan nova-issue.json --board 7',
-                     'jira_move_to_board --plan 7 PROJ-123', 'jira_move_to_backlog --plan 7 PROJ-130'):
+                     'jira_move_to_board --plan 7 PROJ-123', 'jira_move_to_backlog --plan 7 PROJ-130',
+                     'jira_move_to_sprint --plan 7 active PROJ-123', 'jira_create_and_place --plan nova-issue.json --active-sprint 7'):
+            Tenant(self, 'scrum' if 'sprint' in call else 'kanban')
             result = self.run_shell(f'set -euo pipefail; {call}')
             self.assertOk(result)
             self.assertEqual((result.json['outcome'], self.writes), ('planned', []))
