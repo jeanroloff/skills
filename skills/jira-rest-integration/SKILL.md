@@ -166,7 +166,11 @@ Listar transitions:
 
 ```bash
 jira_transition_names PROJ-123
+jira_transition_options PROJ-123
+jira_transition_options PROJ-123 fields
 ```
+
+`jira_transition_names` dá só ID e nome. `jira_transition_options` inclui o status de destino em `to` e, com `fields`, os campos da tela de cada transição, com `required` e os valores aceitos. O `id` da transição e o `to.id` do status são coisas diferentes: só o primeiro serve para transicionar. Nomes podem se repetir, e mais de uma transição pode levar ao mesmo status. Lista vazia significa que a conta não tem transição disponível no status atual ou não tem permissão para transicionar.
 
 Executar transition, após confirmação:
 

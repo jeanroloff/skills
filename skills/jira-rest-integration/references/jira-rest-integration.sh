@@ -803,6 +803,16 @@ def state:
     status: (.fields.status | status),
     assignee: (.fields.assignee | user),
     updated: .fields.updated};
+# Opção de transição. O id é da transição. O status de destino tem o próprio id, em to.
+def option:
+  {id: (.id | tostring), name, to: (.to | if . == null then null else status | .id |= tostring end),
+    hasScreen: (.hasScreen == true)} +
+  if (.fields | type) != "object" then {} else
+    {fields: [.fields | to_entries[] | .value.name as $name |
+      {id: .key, name: $name, required: (.value.required == true), hasDefault: (.value.hasDefaultValue == true)} +
+      if (.value.allowedValues | type) != "array" then {}
+      else {allowed: [.value.allowedValues[] | if type == "object" then {id, name: (.name // .value)} else . end]} end]}
+  end;
 # Valor original dos campos de uma lista separada por vírgulas.
 def requested($names):
   ($names | split(",")) as $list |
@@ -1587,6 +1597,26 @@ jira_transition_names() {
   _jira_transitions="$(jira_list_transitions "${1:-}")" || return $?
 
   _jira_select '.transitions[] | {id, name}' "$_jira_transitions"
+}
+
+# jira_transition_options CHAVE [fields]
+# Transições disponíveis agora para a issue, em transitions: id e name da transição e, em
+# to, id, name e category do status de destino. Os dois IDs são independentes, e várias
+# transições podem levar ao mesmo status. Com fields, cada uma traz também os campos da
+# sua tela, com required, hasDefault e os valores aceitos em allowed.
+jira_transition_options() {
+  local IFS=$' \t\n'
+  local _jira_url _jira_transitions
+  _jira_issue_ref "${1:-}" || return 10
+  case "${2:-}" in
+    '' | fields) ;;
+    *) _jira_local_error "O segundo argumento só aceita fields."; return 10 ;;
+  esac
+  jira_require_init || return 10
+  _jira_url="$(jira_api_url "issue/$1/transitions" ${2:+"expand=transitions.fields"})" || return 10
+  _jira_transitions="$(_jira_request read '.transitions | type == "array"' GET "$_jira_url")" || return $?
+
+  _jira_select '{transitions: [.transitions[] | option]}' "$_jira_transitions" -c
 }
 
 jira_transition_issue() {

@@ -48,6 +48,7 @@ jira_link_issues DEMO-1 DEMO-2
 jira_fields
 jira_myself
 jira_assign DEMO-1 me
+jira_transition_options DEMO-1 fields
 '''
 
 
@@ -63,7 +64,8 @@ class Scope(Case):
                              (201, {'id': '1'}), (200, {'transitions': []}), (204, None),
                              (201, {'id': '1', 'key': 'DEMO-3'}), (204, None), (201, None), (200, []),
                              (200, {'accountId': 'conta-1'}),
-                             (200, ISSUE), (204, None), (200, assigned('conta-1'))):
+                             (200, ISSUE), (204, None), (200, assigned('conta-1')),
+                             (200, {'transitions': []})):
             self.respond(status, body)
 
     def check_unchanged(self, setup, calls, env=None):
