@@ -70,7 +70,7 @@
 # não esclarece continua uncertain. Só --resend ETAPA, uma decisão de quem chama, permite
 # novo envio dela. Use sempre o relatório mais recente.
 #
-# jira_init e jira_api_url devolvem 1 em falha. jira_curl devolve 1 quando recusa a
+# jira_init e as funções de URL devolvem 1 em falha. jira_curl devolve 1 quando recusa a
 # chamada antes do envio e, fora isso, o código do próprio curl.
 #
 # Ajustes operacionais, lidos do shell ou do ambiente e nunca de .jira-integration.
@@ -507,6 +507,31 @@ jira_api_url() {
   jira_require_init || return 1
 
   _jira_build_url /rest/api/3 "$@"
+}
+
+# jira_agile_url [CAMINHO] [nome=valor ...]
+# Como jira_api_url, para a API Agile do Jira Software, /rest/agile/1.0. Caminhos usados:
+#   GET  board/{boardId}           dados do board
+#   POST board/{boardId}/issue     move do backlog para o board, até 50 por chamada
+#   POST backlog/{boardId}/issue   devolve ao backlog do board, até 50 por chamada
+# As leituras de issues desta API (board/{boardId}/issue e /backlog) estão em retirada e
+# deixam de funcionar em 30/01/2027: use jira_software_url.
+jira_agile_url() {
+  jira_require_init || return 1
+
+  _jira_build_url /rest/agile/1.0 "$@"
+}
+
+# jira_software_url [CAMINHO] [nome=valor ...]
+# Como jira_api_url, para as leituras atuais do Jira Software, /rest/software/1.0:
+#   GET board/{boardId}/issue      issues cujo status está mapeado em uma coluna do board
+#   GET board/{boardId}/backlog    issues abertas fora de sprint ativo ou futuro
+# A paginação é por nextPageToken. Para listas, repita o parâmetro: reconcileIssues=1
+# reconcileIssues=2.
+jira_software_url() {
+  jira_require_init || return 1
+
+  _jira_build_url /rest/software/1.0 "$@"
 }
 
 # Código de retorno de um status HTTP de erro. Ver a tabela no início do arquivo.

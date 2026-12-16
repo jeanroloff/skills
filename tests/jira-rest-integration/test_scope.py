@@ -26,7 +26,7 @@ CALLER_VARS = ('key', 'config_path', 'root', 'issue_key', 'expand', 'jql', 'max_
                'payload_file', 'inward_issue', 'outward_issue', 'link_type', 'endpoint', 'line', 'code')
 
 ALL_CALLS = r'''
-jira_api_url issue/DEMO-1
+jira_api_url issue/DEMO-1; jira_agile_url board/7; jira_software_url board/7/issue a=b
 jira_project_root; jira_config_path; jira_memories_path
 jira_adf_text texto
 jira_adf_text texto | jira_adf_to_text

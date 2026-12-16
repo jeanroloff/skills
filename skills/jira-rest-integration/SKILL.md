@@ -5,7 +5,7 @@ description: Integração com Jira Cloud usando REST API v3 e Jira Software Agil
 
 # Jira REST Integration
 
-Use esta skill para trabalhar com Jira Cloud pela REST API. Use `/rest/api/3` para operações core do Jira. Também é permitido usar Jira Software Agile REST API v1 (`/rest/agile/1.0`) para operações que não estejam disponíveis na API core, como mover issues do Backlog para um board. Não use conectores externos, servidores auxiliares ou credenciais do ambiente. A fonte de configuração obrigatória é o arquivo `.jira-integration` na raiz do projeto atual.
+Use esta skill para trabalhar com Jira Cloud pela REST API. Use `/rest/api/3` para operações core do Jira. Também é permitido usar as APIs do Jira Software para o que não existe na API core: `/rest/agile/1.0` para mover issues entre backlog e board e `/rest/software/1.0` para ler as issues de cada um. Não use conectores externos, servidores auxiliares ou credenciais do ambiente. A fonte de configuração obrigatória é o arquivo `.jira-integration` na raiz do projeto atual.
 
 Antes de executar qualquer operação, leia e carregue o helper reutilizável:
 
@@ -41,7 +41,7 @@ Regras:
 - Usar `jira_curl` somente com endereços da mesma origem de `JIRA_URL`. Ele recusa outras origens, opções que trocam ou expõem a credencial (`-u`, `-K`, `-n`, `-v`, `--trace`, `--location-trusted`, `--next`), TLS sem verificação (`-k`) e opções desconhecidas. O `.curlrc` é ignorado. Se houver proxy, configurar `HTTPS_PROXY`.
 - Para baixar anexos, partir da URL `content` devolvida pelo Jira e usar `-L`. O redirecionamento para o serviço de mídia ocorre sem a credencial: `jira_curl -fL -o arquivo.png "$(jira_api_url "attachment/content/10001")"`.
 - `jira_init` avisa em stderr quando `.jira-integration` não está coberto por `.gitignore` ou já está rastreado pelo Git. Repassar o aviso ao usuário antes de prosseguir. No segundo caso, o `.gitignore` não basta: orientar `git rm --cached .jira-integration` e a revogação do token se o arquivo já entrou em algum commit. Não executar essas correções sem pedido.
-- Tratar esta skill como Jira Cloud. Usar endpoints `/rest/api/3` para operações core e `/rest/agile/1.0` para operações específicas do Jira Software, como gerenciamento de membership no board.
+- Tratar esta skill como Jira Cloud. Usar endpoints `/rest/api/3` para operações core, `/rest/agile/1.0` para mover issues entre backlog e board e `/rest/software/1.0` para ler o que está em cada um.
 
 Padrão shell recomendado:
 
@@ -87,6 +87,13 @@ Monte URLs sempre com `jira_api_url [CAMINHO] [nome=valor ...]`, entre aspas. A 
 
 ```bash
 jira_curl "$(jira_api_url "issue/PROJ-123" "fields=summary,status")"
+```
+
+Para o Jira Software, `jira_agile_url` e `jira_software_url` seguem as mesmas regras com as bases `/rest/agile/1.0` e `/rest/software/1.0`. A API Agile serve para os dados do board e para mover issues. A Software serve só para ler as issues do board (`board/ID/issue`) e do backlog (`board/ID/backlog`). As leituras equivalentes da API Agile estão em retirada e param de funcionar em 30/01/2027: não usá-las. Também não usar endpoints internos, como `/rest/greenhopper`.
+
+```bash
+jira_curl "$(jira_agile_url "board/ID")"
+jira_curl "$(jira_software_url "board/ID/issue" "jql=key = PROJ-123" "fields=status")"
 ```
 
 Buscar issue:
@@ -254,7 +261,7 @@ Vincular issues, após confirmação:
 jira_link_issues PROJ-123 PROJ-456 Relates
 ```
 
-Adicionar issues existentes ao board, após confirmação. Use o `jira_curl` já autenticado pelo helper e monte a URL Agile diretamente com `JIRA_URL`; `jira_api_url` sempre aponta para `/rest/api/3`. Leia `.jira-memories` para identificar o board e respeite o limite de 50 issues por chamada:
+Adicionar issues existentes ao board, após confirmação. Use o `jira_curl` já autenticado pelo helper e monte a URL com `jira_agile_url`. Leia `.jira-memories` para identificar o board e respeite o limite de 50 issues por chamada:
 
 ```bash
 board_id=837
@@ -263,7 +270,7 @@ jira_curl -X POST \
   -H "Content-Type: application/json" \
   --data '{"issues":["RGO-123"]}' \
   -w '\nHTTP %{http_code}\n' \
-  "${JIRA_URL}/rest/agile/1.0/board/${board_id}/issue"
+  "$(jira_agile_url "board/${board_id}/issue")"
 ```
 
 A resposta HTTP `204` indica sucesso. Esta operação adiciona/move issues do Backlog para o board; ela não deve ser substituída apenas por uma edição de status ou do campo de rank.

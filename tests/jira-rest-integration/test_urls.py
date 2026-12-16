@@ -1,4 +1,4 @@
-"""Composição de URLs da API core."""
+"""Composição de URLs das APIs core, Agile e Software."""
 from harness import Case
 
 
@@ -58,3 +58,43 @@ source "$HELPER"
 jira_init && jira_api_url issue a=b''', source=False)
         self.assertOk(result)
         self.assertEqual(result.out.strip(), f'{self.url}/rest/api/3/issue?a=b')
+
+
+class SoftwareUrls(Case):
+    BASES = {'jira_agile_url': '/rest/agile/1.0', 'jira_software_url': '/rest/software/1.0'}
+
+    def test_base_path_and_parameters(self):
+        for name, base in self.BASES.items():
+            for setup in ('', 'set -euo pipefail'):
+                result = self.run_shell(f'''{setup}
+                    jira_init; {name}; {name} /; {name} board/7; {name} //board/7/issue
+                    {name} board/7/issue 'jql=key in ("D-1") & ação?' reconcileIssues=1 reconcileIssues=2''')
+                self.assertOk(result)
+                self.assertEqual(result.out.replace(self.url, '').splitlines(), [
+                    base, base, f'{base}/board/7', f'{base}/board/7/issue',
+                    f'{base}/board/7/issue?jql=key%20in%20%28%22D-1%22%29%20%26%20a%C3%A7%C3%A3o%3F'
+                    '&reconcileIssues=1&reconcileIssues=2'])
+
+    def test_core_url_is_unchanged(self):
+        self.assertEqual(self.run_shell('jira_init; jira_api_url board/7').out.strip(), f'{self.url}/rest/api/3/board/7')
+
+    def test_same_origin_protection(self):
+        self.respond(200, {'id': 7})
+        result = self.run_shell('jira_curl "$(jira_agile_url board/7)"')
+        self.assertOk(result)
+        self.assertEqual((self.requests[0].path, self.requests[0].auth.split(':')[0]),
+                         ('/rest/agile/1.0/board/7', 'pessoa.ficticia@exemplo.test'))
+        for name in self.BASES:
+            # O caminho nunca troca a origem, e um parâmetro inválido não gera URL.
+            result = self.run_shell(f'{name} "{self.other_url}/x"')
+            self.assertTrue(result.out.startswith(self.url + '/rest/'))
+            result = self.run_shell(f'{name} board semigual')
+            self.assertFailed(result, 1)
+            self.assertEqual(result.out, '')
+
+    def test_need_a_valid_context(self):
+        project = self.make_project('vazio', config=False)
+        for name in self.BASES:
+            result = self.run_shell(f'{name} board/7', cwd=project, env={'JIRA_URL': 'https://herdado.exemplo.test'})
+            self.assertFailed(result, 1)
+            self.assertEqual(result.out, '')
