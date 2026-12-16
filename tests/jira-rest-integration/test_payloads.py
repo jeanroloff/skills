@@ -49,6 +49,7 @@ class Payloads(Case):
                          'jira_issue_fields', 'jira_issue_fields D-1', 'jira_issue_fields D-1 "a b"',
                          'jira_issue_fields "" summary', 'jira_issue_state', 'jira_issue_state D-1 "a b"',
                          'jira_recent_comments', 'jira_recent_comments D-1 0', 'jira_recent_comments D-1 x',
+                         'jira_comments_all', 'jira_comments_all D-1 x', 'jira_comments_all D-1 5 0',
                          'jira_issue_state D-1 "*all"', 'jira_issue_state D-1 "labels,-summary"',
                          'jira_list_transitions', 'jira_transition_names', 'jira_search', 'jira_search " "',
                          'jira_search "project = D" dez'):

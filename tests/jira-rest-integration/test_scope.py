@@ -34,6 +34,7 @@ jira_search "project = DEMO"
 jira_search_all "project = DEMO"
 jira_get_comments DEMO-1
 jira_recent_comments DEMO-1
+jira_comments_all DEMO-1
 jira_add_comment DEMO-1 texto
 jira_transition_names DEMO-1
 jira_transition_issue DEMO-1 21
@@ -49,6 +50,7 @@ class Scope(Case):
         (self.project / 'payload.json').write_text('{"fields":{"summary":"novo"}}')
         for status, body in ((200, ISSUE), (200, ISSUE), (200, ISSUE), (200, ISSUE), (200, {'issues': []}), (200, {'issues': []}),
                              (200, {'comments': []}), (200, {'comments': [], 'total': 0}),
+                             (200, {'comments': [], 'total': 0}),
                              (201, {'id': '1'}), (200, {'transitions': []}), (204, None),
                              (201, {'id': '1', 'key': 'DEMO-3'}), (204, None), (201, None), (200, [])):
             self.respond(status, body)

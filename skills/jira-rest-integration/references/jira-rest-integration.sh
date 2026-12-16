@@ -26,8 +26,8 @@
 #   40 a 99  HTTP 4xx: status = código + 360 (404 vira 44, 429 vira 69)
 #   100 a 125  HTTP 5xx: status = código + 400 (503 vira 103)
 #
-# Leituras com limite ou várias páginas (jira_search_all, jira_recent_comments)
-# devolvem um único objeto com os itens e, sempre, estes campos:
+# Leituras com limite ou várias páginas (jira_search_all, jira_recent_comments e
+# jira_comments_all) devolvem um único objeto com os itens e, sempre, estes campos:
 #   complete   true só quando o servidor confirmou que não há mais itens
 #   stoppedBy  end: fim confirmado
 #              limit: o limite foi atingido e há mais itens
@@ -1062,34 +1062,77 @@ jira_get_comments() {
   _jira_request read '.comments | type == "array"' GET "$_jira_url"
 }
 
+# _jira_comments CHAVE ORDEM LIMITE LIMITE_PEDIDO PÁGINA
+# Percorre as páginas de comentários até o fim ou até LIMITE.
+_jira_comments() {
+  local IFS=$' \t\n'
+  local _jira_limit="$3" _jira_size="$5"
+  local _jira_url _jira_page _jira_step _jira_new _jira_dropped _jira_read _jira_rest _jira_total _jira_chunk
+  local _jira_seen='{}' _jira_items='' _jira_stopped='' _jira_first_total=''
+  local _jira_start=0 _jira_count=0 _jira_pages=0
+  local _jira_newline='
+'
+  _jira_issue_ref "$1" || return 10
+  _jira_count "O limite de comentários" "$_jira_limit" || return 10
+  _jira_count "O tamanho da página" "$_jira_size" || return 10
+  jira_require_init || return 10
+  [ "$_jira_size" -le "$_jira_limit" ] || _jira_size="$_jira_limit"
+
+  while [ -z "$_jira_stopped" ]; do
+    _jira_url="$(jira_api_url "issue/$1/comment" "orderBy=$2" "maxResults=$_jira_size" \
+      "startAt=$_jira_start")" || return 10
+    _jira_page="$(_jira_request read '(.comments | type == "array") and (.total | type == "number")' \
+      GET "$_jira_url")" || {
+      _jira_interrupted "$?" "$_jira_pages"
+      return $?
+    }
+    _jira_step="$(_jira_page_items comments "$((_jira_limit - _jira_count))" "$_jira_seen" "$_jira_page")" || return $?
+    {
+      read -r _jira_new _jira_dropped _jira_read _jira_rest _jira_rest _jira_total
+      IFS= read -r _jira_rest
+      IFS= read -r _jira_seen
+      _jira_chunk="$(cat)"
+    } <<<"$_jira_step"
+    _jira_items="$_jira_items$_jira_chunk$_jira_newline"
+    _jira_count=$((_jira_count + _jira_new))
+    _jira_pages=$((_jira_pages + 1))
+    # Avança pelo que veio, não pelo que foi pedido: o servidor pode limitar a página.
+    _jira_start=$((_jira_start + _jira_read))
+    _jira_first_total="${_jira_first_total:-$_jira_total}"
+
+    if [ "$_jira_dropped" -gt 0 ]; then
+      _jira_stopped=limit
+    elif [ "$_jira_start" -ge "$_jira_total" ]; then
+      # Se a lista encolheu durante a leitura, as posições mudaram e um comentário
+      # pode ter sido pulado. Faltando itens, também não há como afirmar o fim.
+      if [ "$_jira_count" -ge "$_jira_total" ] && [ "$_jira_total" -ge "$_jira_first_total" ]; then
+        _jira_stopped=end
+      else
+        _jira_stopped=server
+      fi
+    elif [ "$_jira_count" -ge "$_jira_limit" ]; then
+      _jira_stopped=limit
+    elif [ "$_jira_new" -eq 0 ]; then
+      _jira_stopped=server
+    fi
+  done
+
+  _jira_collection comments "$_jira_limit" "$4" "$_jira_stopped" "$_jira_pages" "$_jira_items" "$_jira_total"
+}
+
 # jira_recent_comments CHAVE [N]
 # Os N comentários mais recentes (padrão 5), do mais novo para o mais antigo. count
 # diz quantos foram lidos e total quantos existem.
 jira_recent_comments() {
-  local IFS=$' \t\n'
-  local _jira_limit="${2:-5}"
-  local _jira_url _jira_page _jira_step _jira_new _jira_dropped _jira_rest _jira_total _jira_chunk
-  local _jira_stopped=server
-  _jira_issue_ref "${1:-}" || return 10
-  _jira_count "O limite de comentários" "$_jira_limit" || return 10
-  jira_require_init || return 10
-  _jira_url="$(jira_api_url "issue/$1/comment" orderBy=-created "maxResults=$_jira_limit" startAt=0)" || return 10
-  _jira_page="$(_jira_request read '(.comments | type == "array") and (.total | type == "number")' \
-    GET "$_jira_url")" || return $?
-  _jira_step="$(_jira_page_items comments "$_jira_limit" '{}' "$_jira_page")" || return $?
-  {
-    read -r _jira_new _jira_dropped _jira_rest _jira_rest _jira_rest _jira_total
-    IFS= read -r _jira_rest
-    IFS= read -r _jira_rest
-    _jira_chunk="$(cat)"
-  } <<<"$_jira_step"
-  if [ "$_jira_new" -ge "$_jira_total" ] && [ "$_jira_dropped" -eq 0 ]; then
-    _jira_stopped=end
-  elif [ "$_jira_new" -ge "$_jira_limit" ]; then
-    _jira_stopped=limit
-  fi
+  _jira_comments "${1:-}" -created "${2:-5}" "${2:-5}" 100
+}
 
-  _jira_collection comments "$_jira_limit" "$_jira_limit" "$_jira_stopped" 1 "$_jira_chunk" "$_jira_total"
+# jira_comments_all CHAVE [LIMITE] [PÁGINA]
+# Histórico do mais antigo para o mais novo, em todas as páginas, até LIMITE
+# comentários (padrão 5000), com PÁGINA por requisição (padrão 100). É o histórico
+# completo somente se complete for true.
+jira_comments_all() {
+  _jira_comments "${1:-}" created "${2:-5000}" "${2:-}" "${3:-100}"
 }
 
 jira_add_comment() {

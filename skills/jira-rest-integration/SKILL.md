@@ -134,10 +134,11 @@ Buscar comentários:
 
 ```bash
 jira_recent_comments PROJ-123 5
+jira_comments_all PROJ-123
 jira_get_comments PROJ-123
 ```
 
-`jira_recent_comments CHAVE [N]` devolve os N comentários mais recentes (padrão 5), do mais novo para o mais antigo, em `.comments`. `count` informa quantos foram lidos e `total` quantos existem. Ao resumir um recorte, dizer que é um recorte: "5 de 37 comentários". `jira_get_comments` mantém o comportamento anterior: uma única página na resposta original, na ordem padrão do Jira e sem garantia de trazer tudo.
+`jira_recent_comments CHAVE [N]` devolve os N comentários mais recentes (padrão 5), do mais novo para o mais antigo, em `.comments`. `count` informa quantos foram lidos e `total` quantos existem. Ao resumir um recorte, dizer que é um recorte: "5 de 37 comentários". `jira_comments_all CHAVE [LIMITE] [PÁGINA]` percorre todas as páginas, do mais antigo para o mais novo (padrões 5000 e 100). Só tratar a saída como histórico completo com `complete: true`: `stoppedBy` e os códigos `0` e `14` seguem a mesma regra de `jira_search_all`. `jira_get_comments` mantém o comportamento anterior: uma única página na resposta original, na ordem padrão do Jira e sem garantia de trazer tudo.
 
 Adicionar comentário, após confirmação:
 
