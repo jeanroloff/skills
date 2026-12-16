@@ -53,6 +53,10 @@ _jira_config_scan() {
       if (value ~ /^[ \t]|[ \t]$/) fail(key " tem espaço no início ou no fim (linha " NR ").")
       if (value ~ /[[:cntrl:]]/) fail(key " contém caractere de controle (linha " NR ").")
       if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) fail(key " deve ser informada sem aspas (linha " NR ").")
+      if (key == "JIRA_URL" &&
+          value !~ /^[Hh][Tt][Tt][Pp][Ss]:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[A-Za-z0-9._~%\/-]*)?$/)
+        fail("JIRA_URL deve ter o formato https://empresa.atlassian.net, sem usuário, senha, ? ou # (linha " NR ").")
+      if (key == "JIRA_EMAIL" && value ~ /:/) fail("JIRA_EMAIL não pode conter dois-pontos (linha " NR ").")
       if ((key in values) && values[key] != value)
         fail(key " aparece com valores diferentes nas linhas " lines[key] " e " NR ".")
       values[key] = value
@@ -101,6 +105,16 @@ _jira_context_clear() {
   unset JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
 }
 
+# Tira o atributo de exportação, que pode vir do ambiente ou de set -a, para que
+# nenhum subprocesso receba as credenciais.
+_jira_context_unexport() {
+  if [ -n "${ZSH_VERSION:-}" ]; then
+    typeset -g +x JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
+  else
+    export -n JIRA_URL JIRA_EMAIL JIRA_API_TOKEN _JIRA_CTX_ROOT _JIRA_CTX_URL _JIRA_CTX_PID
+  fi
+}
+
 # Carrega as credenciais da raiz atual. O contexto anterior é descartado antes de
 # qualquer validação e o novo só é publicado quando o arquivo inteiro é válido.
 jira_init() {
@@ -124,6 +138,7 @@ jira_init() {
     _jira_url="${_jira_url%/}"
   done
 
+  # read com heredoc não expõe o valor em xtrace, ao contrário de uma atribuição.
   IFS= read -r JIRA_EMAIL <<JIRA_VALUE
 $(jira_config_value JIRA_EMAIL "$_jira_file")
 JIRA_VALUE
@@ -139,6 +154,7 @@ JIRA_VALUE
   _JIRA_CTX_ROOT="$_jira_root"
   _JIRA_CTX_URL="$JIRA_URL"
   _JIRA_CTX_PID="$$"
+  _jira_context_unexport
 
   jira_warn_if_config_not_ignored
 }
@@ -147,9 +163,14 @@ JIRA_VALUE
 # JIRA_* herdadas do ambiente nunca contam como inicialização.
 jira_require_init() {
   local _jira_root
+  # Antes de qualquer subprocesso: o ambiente herdado pode conter credenciais.
+  if [ "${_JIRA_CTX_PID:-}" = "$$" ]; then
+    _jira_context_unexport
+  else
+    _jira_context_clear || return 1
+  fi
   _jira_root="$(jira_project_root)" || return 1
-  if [ "${_JIRA_CTX_PID:-}" = "$$" ] &&
-    [ "${_JIRA_CTX_ROOT:-}" = "$_jira_root" ] &&
+  if [ "${_JIRA_CTX_ROOT:-}" = "$_jira_root" ] &&
     [ -n "${JIRA_URL:-}" ] && [ "${_JIRA_CTX_URL:-}" = "$JIRA_URL" ] &&
     [ -n "${JIRA_EMAIL:+x}" ] && [ -n "${JIRA_API_TOKEN:+x}" ] &&
     [ -f "$_jira_root/.jira-integration" ]; then
@@ -158,13 +179,128 @@ jira_require_init() {
   jira_init
 }
 
+# Imprime a origem normalizada (https://host[:porta]) ou falha. Endereço sem
+# esquema, com http, com usuário ou com barra invertida não tem origem válida.
+_jira_url_origin() {
+  local _jira_authority
+  case "$1" in
+    [Hh][Tt][Tt][Pp][Ss]://*) ;;
+    *) return 1 ;;
+  esac
+  _jira_authority="${1#*://}"
+  _jira_authority="${_jira_authority%%[/?#]*}"
+  case "$_jira_authority" in
+    '' | *[![:alnum:].:-]* | *:*:* | *:*[!0-9]*) return 1 ;;
+    *[[:upper:]]*)
+      _jira_authority="$(printf '%s' "$_jira_authority" | tr '[:upper:]' '[:lower:]')" || return 1
+      ;;
+  esac
+  printf 'https://%s\n' "${_jira_authority%:443}"
+}
+
+# Confere os argumentos de jira_curl antes de anexar a autenticação. É uma lista
+# de permissões: opção desconhecida é recusada, porque sem saber se ela consome o
+# próximo argumento não dá para saber quais argumentos são endereços.
+# Ficam de fora as opções que trocam ou expõem a credencial (-u, -K, -n, -v,
+# --trace, --location-trusted, --next) e as que enfraquecem o TLS (-k).
+_jira_curl_check_args() {
+  local _jira_origin _jira_arg _jira_flags _jira_flag _jira_target _jira_refused
+  local _jira_targets=0
+  _jira_origin="$(_jira_url_origin "$JIRA_URL")" || return 1
+
+  while [ "$#" -gt 0 ]; do
+    _jira_arg="$1"
+    shift
+    _jira_target=''
+    _jira_refused=''
+    case "$_jira_arg" in
+      --url)
+        _jira_target="${1:-}"
+        [ "$#" -eq 0 ] || shift
+        ;;
+      --request | --header | --data | --data-ascii | --data-binary | --data-raw | \
+        --data-urlencode | --json | --form | --form-string | --url-query | --upload-file | \
+        --output | --output-dir | --create-file-mode | --write-out | --dump-header | --stderr | \
+        --connect-timeout | --max-time | --speed-limit | --speed-time | --limit-rate | \
+        --max-filesize | --max-redirs | --retry | --retry-delay | --retry-max-time | \
+        --expect100-timeout | --keepalive-time | --range | --continue-at | --time-cond | \
+        --etag-save | --etag-compare | --user-agent | --referer | --cookie | --cookie-jar | \
+        --proxy | --noproxy | --cacert | --capath)
+        [ "$#" -eq 0 ] || shift
+        continue
+        ;;
+      --get | --head | --include | --fail | --fail-with-body | --silent | --show-error | \
+        --location | --compressed | --globoff | --remote-name | --remote-header-name | \
+        --remote-time | --create-dirs | --no-buffer | --progress-bar | --no-progress-meter | \
+        --retry-connrefused | --retry-all-errors | --http1.0 | --http1.1 | --http2 | \
+        --tlsv1.2 | --tlsv1.3 | --ipv4 | --ipv6 | --path-as-is | --post301 | --post302 | \
+        --post303 | --form-escape | --remove-on-error | --clobber | --no-clobber | --raw)
+        continue
+        ;;
+      --*)
+        _jira_refused="${_jira_arg%%=*}"
+        ;;
+      -?*)
+        # Opções curtas podem vir agrupadas (-sSfL) ou com valor colado (-XPOST).
+        _jira_flags="${_jira_arg#-}"
+        while [ -n "$_jira_flags" ]; do
+          _jira_flag="${_jira_flags%"${_jira_flags#?}"}"
+          _jira_flags="${_jira_flags#?}"
+          case "$_jira_flag" in
+            [046fgGiIJLNORsS] | '#') ;;
+            [AbcCdDeFHmorTwxXyYz])
+              [ -n "$_jira_flags" ] || [ "$#" -eq 0 ] || shift
+              _jira_flags=''
+              ;;
+            *)
+              _jira_refused="-$_jira_flag"
+              _jira_flags=''
+              ;;
+          esac
+        done
+        [ -n "$_jira_refused" ] || continue
+        ;;
+      *)
+        _jira_target="$_jira_arg"
+        ;;
+    esac
+
+    if [ -n "$_jira_refused" ]; then
+      printf '%s\n' "Opção do curl não permitida em jira_curl: $_jira_refused" >&2
+      return 1
+    fi
+    if [ "$(_jira_url_origin "$_jira_target")" != "$_jira_origin" ]; then
+      printf '%s\n' "Endereço recusado: jira_curl só envia credenciais para $_jira_origin" >&2
+      return 1
+    fi
+    _jira_targets=$((_jira_targets + 1))
+  done
+
+  [ "$_jira_targets" -gt 0 ] || {
+    printf '%s\n' "jira_curl precisa de um endereço do Jira." >&2
+    return 1
+  }
+}
+
+# Roda sempre em subshell: desligar xtrace aqui não afeta o chamador.
+_jira_curl_credentials() {
+  { set +x; } 2>/dev/null
+  local _jira_user="${JIRA_EMAIL//\\/\\\\}:${JIRA_API_TOKEN//\\/\\\\}"
+  printf 'user = "%s"\n' "${_jira_user//\"/\\\"}"
+}
+
+# Transporte bruto: aceita as opções usuais do curl e devolve corpo e código dele.
+# Devolve 1 quando a chamada é recusada localmente, sem envio.
 jira_curl() {
   jira_require_init || return 1
+  _jira_curl_check_args "$@" || return 1
 
-  # Credentials go through fd 3: they stay out of the process arguments and
-  # stdin stays free for request bodies sent with --data @-.
-  curl -sS -K /dev/fd/3 "$@" 3<<JIRA_CURL_CONFIG
-user = "$JIRA_EMAIL:$JIRA_API_TOKEN"
+  # As credenciais vão pelo descritor 3: ficam fora dos argumentos do processo e
+  # deixam a entrada padrão livre para corpos enviados com --data @-.
+  # -q precisa ser o primeiro argumento para ignorar o .curlrc. Com -L, o curl
+  # não repassa a credencial de -K quando o redirecionamento muda de origem.
+  command curl -q -sS --proto '=https' --proto-redir '=https' -K /dev/fd/3 "$@" 3<<JIRA_CURL_CONFIG
+$(_jira_curl_credentials)
 JIRA_CURL_CONFIG
 }
 

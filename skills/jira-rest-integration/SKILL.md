@@ -36,7 +36,10 @@ Regras:
 - Aceitar comentários com `#`, linhas em branco, CRLF e valores com `=`. Outras chaves são ignoradas. Linha fora do formato, valor entre aspas ou chave repetida com valores diferentes é erro.
 - Falhar cedo se alguma chave estiver ausente ou vazia. Após editar o arquivo, executar `jira_init` de novo.
 - Remover barra final de `JIRA_URL` antes de montar URLs.
-- Não imprimir `JIRA_API_TOKEN`.
+- Exigir `https://` em `JIRA_URL`, sem usuário, senha, `?` ou `#`.
+- Não imprimir `JIRA_API_TOKEN`, não exportar as variáveis `JIRA_*` e não passá-las a outros comandos.
+- Usar `jira_curl` somente com endereços da mesma origem de `JIRA_URL`. Ele recusa outras origens, opções que trocam ou expõem a credencial (`-u`, `-K`, `-n`, `-v`, `--trace`, `--location-trusted`, `--next`), TLS sem verificação (`-k`) e opções desconhecidas. O `.curlrc` é ignorado. Se houver proxy, configurar `HTTPS_PROXY`.
+- Para baixar anexos, partir da URL `content` devolvida pelo Jira e usar `-L`. O redirecionamento para o serviço de mídia ocorre sem a credencial: `jira_curl -fL -o arquivo.png "$(jira_api_url "attachment/content/10001")"`.
 - Verificar se `.jira-integration` está coberto por `.gitignore`; se não estiver, avisar o usuário antes de prosseguir.
 - Tratar esta skill como Jira Cloud. Usar endpoints `/rest/api/3` para operações core e `/rest/agile/1.0` para operações específicas do Jira Software, como gerenciamento de membership no board.
 
