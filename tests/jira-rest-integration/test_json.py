@@ -5,6 +5,7 @@ READS = {
     'jira_get_issue D-1': {'id': '1', 'key': 'D-1', 'fields': {}},
     'jira_issue_summary D-1': {'id': '1', 'key': 'D-1', 'fields': {}},
     'jira_search "project = D"': {'issues': []},
+    'jira_search_all "project = D"': {'issues': []},
     'jira_get_comments D-1': {'comments': []},
     'jira_list_transitions D-1': {'transitions': []},
     'jira_transition_names D-1': {'transitions': []},
@@ -46,8 +47,8 @@ class Json(Case):
         result = self.run_shell('set -euo pipefail; jira_init\n' + '\n'.join((*READS, *WRITES)))
         self.assertOk(result)
         self.assertEqual(result.err, '')
-        self.assertEqual([r.method for r in self.requests], ['GET'] * 7 + ['POST'] * 3 + ['PUT', 'POST'])
-        for request in self.requests[7:]:
+        self.assertEqual([r.method for r in self.requests], ['GET'] * len(READS) + ['POST'] * 3 + ['PUT', 'POST'])
+        for request in self.requests[len(READS):]:
             self.assertEqual(request.headers['Content-Type'], 'application/json')
             self.assertIsInstance(request.json, dict)
 
@@ -88,10 +89,10 @@ class Json(Case):
     def test_transport_failure_before_sending(self):
         for _ in (*READS, *WRITES):
             self.simulate_curl(6, '\n000', 'curl: (6) Could not resolve host\n')
-        self.assertEqual(self.codes((*READS, *WRITES)), [11] * 12)
+        self.assertEqual(self.codes((*READS, *WRITES)), [11] * len((*READS, *WRITES)))
 
     def test_overridden_transport_failure_is_propagated(self):
-        self.assertEqual(self.codes((*READS, *WRITES), 'jira_curl() { return 6; }'), [11] * 12)
+        self.assertEqual(self.codes((*READS, *WRITES), 'jira_curl() { return 6; }'), [11] * len((*READS, *WRITES)))
 
     def test_connection_lost_after_sending(self):
         self.check_everywhere((200,), 11, 12, drop=True)

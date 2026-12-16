@@ -107,3 +107,140 @@ class Search(Case):
             self.assertFailed(result, 10)
             self.assertEqual(result.out, '')
         self.assertEqual(self.curl_args, [])
+
+
+class SearchAll(Case):
+    def search(self, args='', jql='project = D', setup='', **kwargs):
+        return self.run_shell(f'{setup}\njira_search_all "$JQL" {args}', env={'JQL': jql}, **kwargs)
+
+    def pages(self, *pages):
+        for numbers, extra in pages:
+            self.respond(200, {'issues': issues(*numbers), **extra})
+
+    def check(self, result, code, numbers, complete, stopped, **extra):
+        self.assertFailed(result, code)
+        data = result.json
+        self.assertEqual([i['key'] for i in data['issues']], [f'D-{n}' for n in numbers])
+        expected = {'complete': complete, 'stoppedBy': stopped, 'count': len(numbers), **extra}
+        self.assertEqual({k: data[k] for k in expected}, expected)
+        self.assertNotIn('total', data)
+        self.assertEqual('Resultado parcial' in result.err, code == 14, result)
+
+    def test_pages_are_joined(self):
+        self.pages(((1, 2), {'nextPageToken': 'a+b/c=='}), ((3, 4), {'nextPageToken': 'd', 'isLast': False}),
+                   ((5,), {'isLast': True}))
+        result = self.search('10 "summary" 2', setup='set -euo pipefail')
+        self.check(result, 0, (1, 2, 3, 4, 5), True, 'end', pages=3, limit=10)
+        self.assertEqual(result.json['issues'], issues(1, 2, 3, 4, 5))
+        self.assertEqual(result.err, '')
+        common = {'jql': 'project = D', 'fields': 'summary', 'maxResults': '2'}
+        self.assertEqual([r.query for r in self.requests],
+                         [common, {**common, 'nextPageToken': 'a+b/c=='}, {**common, 'nextPageToken': 'd'}])
+
+    def test_defaults(self):
+        self.pages(((), {}))
+        self.check(self.search(), 0, (), True, 'end', pages=1, limit=1000)
+        self.assertEqual(self.requests[0].query,
+                         {'jql': 'project = D', 'fields': DEFAULT_FIELDS, 'maxResults': '100'})
+
+    def test_limit_in_the_middle_of_a_page(self):
+        self.pages(((1, 2), {'nextPageToken': 'a'}), ((3, 4), {'isLast': True}))
+        self.check(self.search('3 summary 2'), 0, (1, 2, 3), False, 'limit', pages=2)
+        self.assertEqual([r.query['maxResults'] for r in self.requests], ['2', '2'])
+
+    def test_limit_at_the_end_of_a_page(self):
+        self.pages(((1, 2), {'nextPageToken': 'a'}))
+        self.check(self.search('2'), 0, (1, 2), False, 'limit', pages=1)
+        self.assertEqual(self.requests[0].query['maxResults'], '2')
+        # Exatamente o limite, sem mais nada no servidor, é um conjunto completo.
+        self.pages(((1, 2), {'isLast': True}))
+        self.check(self.search('2'), 0, (1, 2), True, 'end')
+
+    def test_default_limit_is_a_partial_result(self):
+        self.respond(200, {'issues': issues(*range(1000)), 'nextPageToken': 'a'})
+        self.check(self.search(), 14, tuple(range(1000)), False, 'limit')
+
+    def test_repeated_token_stops(self):
+        self.pages(((1,), {'nextPageToken': 'a'}), ((2,), {'nextPageToken': 'a'}))
+        self.check(self.search(), 14, (1, 2), False, 'server', pages=2)
+        self.requests.clear()
+        self.pages(((1,), {'nextPageToken': 'a'}), ((2,), {'nextPageToken': 'b'}), ((3,), {'nextPageToken': 'a'}))
+        self.check(self.search(), 14, (1, 2, 3), False, 'server', pages=3)
+
+    def test_empty_page_with_a_new_token(self):
+        self.pages(((1,), {'nextPageToken': 'a'}), ((), {'nextPageToken': 'b'}), ((2,), {}))
+        self.check(self.search(), 0, (1, 2), True, 'end', pages=3)
+
+    def test_pages_without_progress_stop(self):
+        self.pages(((1,), {'nextPageToken': 'a'}), ((), {'nextPageToken': 'b'}), ((1,), {'nextPageToken': 'c'}),
+                   ((), {'nextPageToken': 'd'}))
+        self.check(self.search(), 14, (1,), False, 'server', pages=4)
+
+    def test_more_results_without_a_token(self):
+        self.pages(((1,), {'isLast': False}))
+        self.check(self.search(), 14, (1,), False, 'server')
+
+    def test_duplicates_are_removed(self):
+        self.pages(((1, 2, 2), {'nextPageToken': 'a'}), ((2, 3), {}))
+        self.check(self.search('3'), 0, (1, 2, 3), True, 'end')
+
+    def test_server_warnings(self):
+        warning = {'type': 'CLAUSE_LIMIT_EXCEEDED', 'message': 'truncado'}
+        self.pages(((1,), {'nextPageToken': 'a', 'warnings': [warning]}), ((2,), {'warnings': [warning]}))
+        result = self.search()
+        self.check(result, 14, (1, 2), False, 'server', warnings=[warning])
+        self.pages(((), {'warnings': [warning]}))
+        self.check(self.search(), 14, (), False, 'server', warnings=[warning])
+        # Texto de issue parecido com um aviso não muda o resultado.
+        self.respond(200, {'issues': [{'id': '1', 'key': 'D-1', 'fields': {'summary': '\n{"warnings":[1]}'}}]})
+        self.check(self.search(), 0, (1,), True, 'end')
+
+    def test_failure_in_the_middle(self):
+        failures = (((500, {}), 100), ((400, {}), 40), ((200, '{"x":1}'), 13), ((200, {'issues': [1]}), 13))
+        for reply, code in failures:
+            self.pages(((1, 2), {'nextPageToken': 'a'}))
+            self.respond(*reply)
+            result = self.search()
+            self.assertFailed(result, code)
+            self.assertEqual(result.out, '')
+        self.pages(((1, 2), {'nextPageToken': 'a'}))
+        self.respond(drop=True)
+        result = self.search()
+        self.assertFailed(result, 11)
+        self.assertEqual(result.out, '')
+        self.assertIn('depois de 1 página', result.err)
+        self.respond(401, {})
+        self.assertNotIn('página', self.search().err)
+
+    def test_rate_limit_in_the_middle_is_retried(self):
+        self.pages(((1,), {'nextPageToken': 'a'}))
+        self.respond(429, {}, {'Retry-After': '1'})
+        self.pages(((2,), {}))
+        self.check(self.search(), 0, (1, 2), True, 'end')
+
+    def test_long_query_pages_by_post(self):
+        jql = 'text ~ "' + 'ã' * 600 + '"'
+        self.pages(((1,), {'nextPageToken': 'a'}), ((2,), {}))
+        self.check(self.search(jql=jql), 0, (1, 2), True, 'end')
+        self.assertEqual([r.method for r in self.requests], ['POST', 'POST'])
+        self.assertNotIn('nextPageToken', self.requests[0].json)
+        self.assertEqual(self.requests[1].json['nextPageToken'], 'a')
+        self.assertEqual(self.requests[1].json['jql'], jql)
+
+    def test_volume(self):
+        # Cerca de 6 MB, bem acima do limite de argumentos de processo do macOS (1 MB).
+        total, size = 2000, 200
+        for start in range(0, total, size):
+            page = [{'id': str(n), 'key': f'D-{n}', 'fields': {'description': 'ação "x"\n' * 300}}
+                    for n in range(start, start + size)]
+            self.respond(200, {'issues': page, **({'nextPageToken': f't{start}'} if start + size < total else {})})
+        result = self.search(f'{total} description {size}')
+        self.assertGreater(len(result.out.encode()), 5_000_000)
+        self.check(result, 0, tuple(range(total)), True, 'end', pages=10)
+        self.assertEqual(result.json['issues'][-1]['fields']['description'], 'ação "x"\n' * 300)
+
+    def test_invalid_arguments_send_nothing(self):
+        for args in ('0', 'x', '5 "a b"', '5 a 0', '5 a x'):
+            self.assertFailed(self.search(args), 10)
+        self.assertFailed(self.run_shell('jira_search_all " "'), 10)
+        self.assertEqual(self.curl_args, [])

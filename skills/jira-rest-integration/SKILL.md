@@ -104,6 +104,15 @@ jira_search "project = PROJ AND labels = api" 50 "summary,status,customfield_100
 
 `jira_search JQL [limite] [campos]` faz uma única requisição a `/rest/api/3/search/jql` e devolve a resposta original, com `.issues`. Sem o terceiro argumento, pede `summary,status,issuetype,priority,assignee,labels,updated`. Informar só os campos necessários, pelo ID. A API atual não devolve `total`, `startAt` nem `maxResults`, e exige uma JQL com alguma restrição além de `ORDER BY`. Quando há mais resultados, a resposta traz `nextPageToken`. JQL longa é enviada por POST automaticamente, o que continua sendo leitura. O caminho antigo `/rest/api/3/search` foi retirado: não usá-lo nem como alternativa. O índice de busca pode levar de segundos a minutos para refletir uma escrita, então conferir alterações pela leitura da issue, não por JQL.
 
+Para percorrer todas as páginas, com limite total opcional (padrão 1000), campos e tamanho da página (padrão 100):
+
+```bash
+jira_search_all "project = PROJ AND statusCategory != Done ORDER BY key"
+jira_search_all "project = PROJ AND labels = api ORDER BY key" 200 "summary,status"
+```
+
+A saída é `{"issues":[...],"complete":...,"stoppedBy":...,"count":...,"pages":...,"limit":...}`. Só `complete: true` autoriza dizer que a lista está completa. Nos outros casos, `stoppedBy` informa o motivo: `limit` (há mais itens além do limite) ou `server` (o Jira parou antes do fim, e `warnings` traz os avisos dele, se houver). O código de saída é `0` quando veio tudo o que foi pedido, inclusive quando o limite passado na chamada foi atingido, e `14` quando o corte foi do servidor ou do limite padrão. Se uma página falhar, nada é impresso e o código é o da falha. Não citar um total que a API não informou.
+
 Buscar comentários:
 
 ```bash

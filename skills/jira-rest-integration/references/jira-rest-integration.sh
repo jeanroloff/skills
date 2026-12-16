@@ -25,6 +25,20 @@
 #   30       HTTP 3xx (a camada JSON não segue redirecionamentos)
 #   40 a 99  HTTP 4xx: status = código + 360 (404 vira 44, 429 vira 69)
 #   100 a 125  HTTP 5xx: status = código + 400 (503 vira 103)
+#
+# Leituras de várias páginas (jira_search_all) devolvem um único objeto com os itens
+# e, sempre, estes campos:
+#   complete   true só quando o servidor confirmou que não há mais itens
+#   stoppedBy  end: fim confirmado
+#              limit: o limite foi atingido e há mais itens
+#              server: o servidor parou antes do fim (sem próxima página utilizável,
+#              páginas sem itens novos ou aviso de truncamento)
+#   count, pages, limit   itens devolvidos, páginas lidas e limite em vigor
+# O código 0 significa que veio tudo o que foi pedido: o conjunto inteiro ou o
+# limite que o próprio chamador passou. O código 14 significa que veio menos: o
+# servidor parou antes, ou foi atingido o limite padrão, que ninguém pediu. Quando
+# uma página falha, nada vai para stdout e o código é o da falha, como nas demais.
+#
 # jira_init e jira_api_url devolvem 1 em falha. jira_curl devolve 1 quando recusa a
 # chamada antes do envio e, fora isso, o código do próprio curl.
 #
@@ -801,7 +815,66 @@ jira_issue_summary() {
     } end' "$_jira_issue"
 }
 
-# _jira_search_page JQL CAMPOS MÁXIMO
+# _jira_page_items NOME SALDO VISTOS PÁGINA
+# Separa os itens inéditos de uma página. VISTOS é um objeto JSON com os IDs já
+# lidos. Os dados entram por stdin para não esbarrar no limite de argumentos.
+# Imprime três linhas e depois um objeto por linha, {"item": ...} ou {"warnings": ...}:
+#   1. inéditos aceitos, inéditos além do saldo, itens na página, avisos, isLast e total
+#   2. nextPageToken, ou vazio
+#   3. VISTOS atualizado. Nunca é vazio, então $(...) não remove linhas do cabeçalho
+_jira_page_items() {
+  \jq -rn --arg name "$1" --argjson left "$2" '
+    input as $seen | input as $page |
+    reduce $page[$name][] as $item ({seen: $seen, new: [], dropped: 0};
+      (($item.id // $item.key) | if . == null then null else tostring end) as $id |
+      if $id != null and .seen[$id] then .
+      elif (.new | length) >= $left then .dropped += 1
+      else .new += [$item] | if $id != null then .seen[$id] = true else . end
+      end) |
+    ($page.warnings | if type == "array" then . else [] end) as $warnings |
+    "\(.new | length) \(.dropped) \($page[$name] | length) \($warnings | length) \($page.isLast) \($page.total)",
+    ($page.nextPageToken // ""),
+    (.seen | tojson),
+    (.new[] | {item: .} | tojson),
+    ($warnings | select(length > 0) | {warnings: .} | tojson)
+  ' <<<"$3
+$4" || {
+    printf '%s\n' "Não foi possível interpretar a página recebida do Jira." >&2
+    return 13
+  }
+}
+
+# _jira_collection NOME LIMITE LIMITE_PEDIDO FIM PÁGINAS LINHAS
+# Monta o objeto final a partir das linhas acumuladas e aplica a regra do código 14.
+# LIMITE_PEDIDO é vazio quando vale o limite padrão. FIM é end, limit ou server.
+_jira_collection() {
+  local IFS=$' \t\n'
+  \jq -cn --arg name "$1" --argjson limit "$2" --arg stopped "$4" --argjson pages "$5" '
+    [inputs] | map(select(has("item")) | .item) as $items |
+    (map(.warnings // [] | .[]) | unique) as $warnings |
+    {($name): $items, complete: ($stopped == "end"), stoppedBy: $stopped,
+      count: ($items | length), pages: $pages, limit: $limit} +
+    if ($warnings | length) > 0 then {warnings: $warnings} else {} end
+  ' <<<"$6" || {
+    printf '%s\n' "Não foi possível reunir as páginas recebidas do Jira." >&2
+    return 13
+  }
+  case "$4:$3" in
+    end:* | limit:?*) return 0 ;;
+    limit:) printf '%s\n' "Resultado parcial: o limite padrão de $2 itens foi atingido, e há mais." >&2 ;;
+    *) printf '%s\n' "Resultado parcial: o Jira parou de entregar itens antes do fim." >&2 ;;
+  esac
+  return 14
+}
+
+# _jira_interrupted CÓDIGO PÁGINAS
+_jira_interrupted() {
+  [ "$2" -eq 0 ] ||
+    printf '%s\n' "A leitura falhou depois de $2 página(s). Os itens já lidos foram descartados." >&2
+  return "$1"
+}
+
+# _jira_search_page JQL CAMPOS MÁXIMO [TOKEN]
 # Lê uma página de /search/jql. Usa GET enquanto a URL completa tiver até 2000
 # caracteres e POST acima disso. A Atlassian recomenda POST para JQL longa, mas não
 # publica o limite: 2000 é uma margem conservadora deste helper.
@@ -809,7 +882,8 @@ _jira_search_page() {
   local _jira_expected='(.issues | type == "array") and (.nextPageToken | type == "string" or . == null)'
   local _jira_url _jira_payload
   if [ "${#1}" -le 2000 ]; then
-    _jira_url="$(jira_api_url search/jql "jql=$1" "fields=$2" "maxResults=$3")" || return 10
+    _jira_url="$(jira_api_url search/jql "jql=$1" "fields=$2" "maxResults=$3" \
+      ${4:+"nextPageToken=$4"})" || return 10
     if [ "${#_jira_url}" -le 2000 ]; then
       _jira_request read "$_jira_expected" GET "$_jira_url"
       return $?
@@ -817,8 +891,9 @@ _jira_search_page() {
   fi
   _jira_url="$(jira_api_url search/jql)" || return 10
   # A JQL entra por stdin, sem o limite de tamanho dos argumentos de processo.
-  _jira_payload="$(\jq -Rs --arg fields "$2" --argjson max "$3" \
-    '{jql: .[:-1], fields: ($fields | split(",")), maxResults: $max}' <<<"$1")" || _jira_payload=''
+  _jira_payload="$(\jq -Rs --arg fields "$2" --argjson max "$3" --arg token "${4:-}" \
+    '{jql: .[:-1], fields: ($fields | split(",")), maxResults: $max} +
+      if $token == "" then {} else {nextPageToken: $token} end' <<<"$1")" || _jira_payload=''
   _jira_payload_check "$_jira_payload" '.jql | type == "string"' || return 10
   _jira_request read "$_jira_expected" POST "$_jira_url" "$_jira_payload"
 }
@@ -845,6 +920,69 @@ jira_search() {
   [ "$_jira_cut" = true ] || return 0
   printf '%s\n' "Resultado parcial: o Jira devolveu menos issues que o limite pedido, e há mais." >&2
   return 14
+}
+
+# jira_search_all JQL [LIMITE] [CAMPOS] [PÁGINA]
+# Percorre as páginas da busca até o fim ou até LIMITE issues (padrão 1000), com
+# PÁGINA issues por requisição (padrão 100; o servidor pode devolver menos). A saída
+# traz issues e os campos descritos no início do arquivo. Issues repetidas entre
+# páginas aparecem uma vez. A API não informa o total de resultados.
+jira_search_all() {
+  local IFS=$' \t\n'
+  local _jira_jql="${1:-}" _jira_limit="${2:-1000}" _jira_size="${4:-100}"
+  local _jira_fields _jira_page _jira_step _jira_new _jira_dropped _jira_warned _jira_last _jira_rest _jira_chunk
+  local _jira_seen='{}' _jira_token='' _jira_items='' _jira_stopped=''
+  local _jira_count=0 _jira_pages=0 _jira_idle=0 _jira_warnings=0
+  local _jira_newline='
+'
+  local _jira_tokens="$_jira_newline"
+  _jira_required "a consulta JQL" "$_jira_jql" || return 10
+  _jira_count "O limite de resultados" "$_jira_limit" || return 10
+  _jira_count "O tamanho da página" "$_jira_size" || return 10
+  _jira_fields="$(_jira_field_list "${3:-summary,status,issuetype,priority,assignee,labels,updated}")" || return 10
+  jira_require_init || return 10
+  # O tamanho não muda entre páginas: a API não garante o token com outro valor. O
+  # excesso da última página é cortado aqui.
+  [ "$_jira_size" -le "$_jira_limit" ] || _jira_size="$_jira_limit"
+
+  while [ -z "$_jira_stopped" ]; do
+    _jira_page="$(_jira_search_page "$_jira_jql" "$_jira_fields" "$_jira_size" "$_jira_token")" || {
+      _jira_interrupted "$?" "$_jira_pages"
+      return $?
+    }
+    _jira_step="$(_jira_page_items issues "$((_jira_limit - _jira_count))" "$_jira_seen" "$_jira_page")" || return $?
+    {
+      read -r _jira_new _jira_dropped _jira_rest _jira_warned _jira_last _jira_rest
+      IFS= read -r _jira_token
+      IFS= read -r _jira_seen
+      _jira_chunk="$(cat)"
+    } <<<"$_jira_step"
+    _jira_items="$_jira_items$_jira_chunk$_jira_newline"
+    _jira_count=$((_jira_count + _jira_new))
+    _jira_pages=$((_jira_pages + 1))
+    _jira_warnings=$((_jira_warnings + _jira_warned))
+    _jira_idle=$((_jira_new > 0 ? 0 : _jira_idle + 1))
+
+    if [ "$_jira_dropped" -gt 0 ]; then
+      _jira_stopped=limit
+    elif [ "$_jira_last" = true ] || [ "$_jira_last$_jira_token" = null ]; then
+      _jira_stopped=end
+    elif [ "$_jira_count" -ge "$_jira_limit" ]; then
+      _jira_stopped=limit
+    elif [ -z "$_jira_token" ] || [ "$_jira_idle" -ge 3 ]; then
+      # Diz que há mais sem informar como continuar, ou só manda páginas sem novidade.
+      _jira_stopped=server
+    else
+      case "$_jira_tokens" in
+        *"$_jira_newline$_jira_token$_jira_newline"*) _jira_stopped=server ;;
+      esac
+      _jira_tokens="$_jira_tokens$_jira_token$_jira_newline"
+    fi
+  done
+  # Um aviso indica que o servidor pode ter truncado o resultado.
+  [ "$_jira_stopped" != end ] || [ "$_jira_warnings" -eq 0 ] || _jira_stopped=server
+
+  _jira_collection issues "$_jira_limit" "${2:-}" "$_jira_stopped" "$_jira_pages" "$_jira_items"
 }
 
 jira_get_comments() {

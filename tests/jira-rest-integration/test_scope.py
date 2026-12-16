@@ -29,6 +29,7 @@ jira_adf_text texto
 jira_get_issue DEMO-1
 jira_issue_summary DEMO-1
 jira_search "project = DEMO"
+jira_search_all "project = DEMO"
 jira_get_comments DEMO-1
 jira_add_comment DEMO-1 texto
 jira_transition_names DEMO-1
@@ -43,7 +44,8 @@ jira_fields
 class Scope(Case):
     def prepare_all(self):
         (self.project / 'payload.json').write_text('{"fields":{"summary":"novo"}}')
-        for status, body in ((200, ISSUE), (200, ISSUE), (200, {'issues': []}), (200, {'comments': []}),
+        for status, body in ((200, ISSUE), (200, ISSUE), (200, {'issues': []}), (200, {'issues': []}),
+                             (200, {'comments': []}),
                              (201, {'id': '1'}), (200, {'transitions': []}), (204, None),
                              (201, {'id': '1', 'key': 'DEMO-3'}), (204, None), (201, None), (200, [])):
             self.respond(status, body)
@@ -89,7 +91,8 @@ class CallerOptions(Case):
     """O helper funciona sob opções que o chamador pode ter ligado, sem alterá-las."""
 
     FLOW = ('jira_init && jira_issue_summary DEMO-1 >/dev/null && jira_add_comment DEMO-1 "a b\n\nc" >/dev/null && '
-            'jira_edit_issue_file DEMO-1 payload.json && jira_curl -sSfL -o /dev/null "$(jira_api_url field a=b)"')
+            'jira_edit_issue_file DEMO-1 payload.json && jira_curl -sSfL -o /dev/null "$(jira_api_url field a=b)" && '
+            'jira_search_all "project = D" 5 summary >/dev/null')
     SETUPS = {
         'bash': ('set -o posix', 'set -euo pipefail', 'set -f', 'set -C', 'IFS=/:-', 'shopt -s nullglob extglob',
                  'shopt -s failglob', 'set -a'),
@@ -102,10 +105,12 @@ class CallerOptions(Case):
         (self.project / 'payload.json').write_text('{"fields":{"summary":"novo"}}')
         for setup in self.SETUPS[self.shell]:
             self.requests.clear()
-            for status, body in ((200, ISSUE), (201, {'id': '1'}), (204, None), (200, [])):
+            for status, body in ((200, ISSUE), (201, {'id': '1'}), (204, None), (200, []),
+                                 (200, {'issues': [ISSUE], 'nextPageToken': 'a/b:c'}), (200, {'issues': []})):
                 self.respond(status, body)
             result = self.run_shell(f'{setup}\nsource "$HELPER"\n{self.FLOW}', source=False)
             self.assertEqual((result.code, result.err), (0, ''), setup)
-            self.assertEqual(len(self.requests), 4, setup)
+            self.assertEqual(len(self.requests), 6, setup)
+            self.assertEqual(self.requests[5].query['nextPageToken'], 'a/b:c', setup)
             self.assertEqual(len(self.requests[1].json['body']['content']), 2, setup)
             self.assertEqual(self.requests[3].query, {'a': 'b'}, setup)
