@@ -6,7 +6,7 @@ Toda escrita monta e valida o JSON antes de abrir a conexão. Argumento ausente 
 
 ## Textos e arquivos
 
-Escreva textos e payloads em arquivo, com o delimitador do heredoc entre aspas simples. Assim, `$`, crases e apóstrofos não são interpretados pelo shell. Use um diretório temporário, fora do controle de versão:
+Escreva textos e payloads em arquivo, com o delimitador do heredoc entre aspas simples. Assim, `$`, crases e apóstrofos não são interpretados pelo shell. Use um diretório temporário, fora do controle de versão, e nomes exclusivos da tarefa, para que outra sessão não troque o conteúdo:
 
 ```bash
 texto="${TMPDIR:-/tmp}/PROJ-123-comentario.txt"
@@ -51,7 +51,13 @@ jira_create_issue_file "${TMPDIR:-/tmp}/nova-issue.json"
 
 Projeto, tipo e resumo são obrigatórios. `assignee` é `{"id": "ACCOUNT_ID"}`, e `description` só aceita ADF. Os demais campos obrigatórios variam por projeto e tipo: `jira_create_fields` os lista. Se faltar algum, o Jira recusa com `40`, nada é criado e o nome do campo aparece em stderr.
 
-A resposta traz `id` e `key`: informe-os antes de qualquer outro passo. A criação é enviada uma única vez. Depois de um resultado incerto (`12`, `48` ou `1xx`), procure a issue pelo resumo antes de pensar em criar outra. `jira_create_and_place` faz essa procura na retomada, descrita em [board.md](board.md).
+A resposta traz `id` e `key`: informe-os antes de qualquer outro passo. A criação é enviada uma única vez. Depois de um resultado incerto (`12`, `48` ou `1xx`), procure a issue antes de pensar em criar outra:
+
+```bash
+jira_search "project = PROJ AND creator = currentUser() ORDER BY created DESC" 10 "summary,created,issuetype"
+```
+
+A busca pode atrasar alguns minutos, então uma lista sem a issue não prova que ela não foi criada. `jira_create_and_place` faz essa procura na retomada, descrita em [board.md](board.md).
 
 ## Editar
 

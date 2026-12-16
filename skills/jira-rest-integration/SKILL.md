@@ -26,7 +26,7 @@ jira_init
 2. Leia do Jira só o que a tarefa exige, uma vez.
 3. Para escrever, siga a seção Autorização.
 4. Decida pelo código de saída, não pelo texto da mensagem.
-5. Responda com chave, título, status, link e o que ficou pendente. Ao mostrar um recorte, diga que é um recorte.
+5. Responda com chave, título, status, link e o que ficou pendente. O link é `$JIRA_URL/browse/CHAVE`, com a variável que `jira_init` preenche. Ao mostrar um recorte, diga que é um recorte.
 
 O pedido do usuário define o objetivo, a API diz o estado atual e a memória só fornece padrões. Nunca deduza um ID de board, transição, campo ou conta.
 
@@ -70,6 +70,10 @@ A classificação de cada função e os casos de dúvida estão em [authorizatio
 ## Exemplos
 
 Cada bloco é independente. Onde houver `--plan`, execute primeiro só essa linha, compare o resultado com o pedido e então execute a seguinte.
+
+Troque os nomes dos arquivos temporários por nomes exclusivos da tarefa. Duas sessões com o mesmo `nova-issue.json` poderiam trocar o conteúdo entre o plano e a criação.
+
+Quando a saída for gravada em arquivo, leia esse relatório antes de responder: ele traz o resultado de cada etapa.
 
 Consultar:
 
@@ -177,7 +181,7 @@ Em erro, stdout fica vazio e o diagnóstico vai para stderr, então é seguro en
 
 ## Recuperação
 
-- **Resultado incerto (`12`, `15`, `48` ou `1xx` em uma escrita).** Nunca repita direto. Leia a issue com `jira_issue_state`, procure o comentário com `jira_find_comment` ou busque a issue criada pelo resumo. Só depois decida.
+- **Resultado incerto (`12`, `15`, `48` ou `1xx` em uma escrita).** Nunca repita direto. Leia a issue com `jira_issue_state`, procure o comentário com `jira_find_comment` ou busque a issue criada, como em [writing.md](references/writing.md). Só depois decida.
 - **Fluxo com relatório interrompido.** Repita o mesmo comando com `--resume ARQUIVO`, gravando a saída em outro arquivo. O que já foi feito não se repete.
 - **Issue criada e movimentação falha.** Informe a chave imediatamente e retome. Nunca crie outra issue.
 - **Etapa `uncertain`.** Mostre o caso ao usuário. `--resend ETAPA` só depois da decisão dele.
